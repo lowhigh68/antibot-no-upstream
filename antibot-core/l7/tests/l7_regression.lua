@@ -3324,6 +3324,82 @@ local function completed_work_contract()
 end
 completed_work_contract()
 
+-- Resource-level work is a separate shadow plane.  It uses a bounded path /
+-- query shape, not the pressure cohort (which may mix browser and crawler
+-- traffic), and it never creates a verdict while mode=shadow.
+local function resource_work_contract()
+    fake_ngx.shared.antibot_cache = Dict.new()
+    local old_rwb = cfg.dynamic_guard.resource_work_budget
+    local old_pressure = cfg.dynamic_guard.pressure.mode
+    local old_server_pressure = cfg.dynamic_guard.server_pressure.mode
+    cfg.dynamic_guard.pressure.mode = "off"
+    cfg.dynamic_guard.server_pressure.mode = "off"
+    cfg.dynamic_guard.resource_work_budget = {
+        mode = "shadow", bucket_seconds = 30, window_buckets = 3,
+        activation_requests = 2, min_requests = 5, min_buckets = 3,
+        min_untrusted_share = 0.8, budget = 5, query_only = true,
+    }
+    clock = 10000
+    fake_ngx.var.uri = "/filter-page.html"
+    fake_ngx.var.request_uri = "/filter-page.html?brand=a&color=b"
+    fake_ngx.var.args = "brand=a&color=b"
+    fake_ngx.var.request_method = "GET"
+    fake_ngx.var.upstream_status = "200"
+    fake_ngx.var.upstream_response_time = "1.000"
+    local last
+    for bucket = 0, 2 do
+        for i = 1, 3 do
+            clock = 10000 + bucket * 30 + i - 1
+            local item = dgctx("198.51.100.150", "/filter-page.html")
+            item.req_class = "navigation"
+            dynamic_guard.admit(item)
+            dynamic_guard.after(item)
+            last = item
+        end
+    end
+    ok(last.resource_work_id ~= nil, "resource work co resource id")
+    ok(last.resource_work ~= nil and last.resource_work >= 5,
+       "resource work ghi tong upstream work")
+    ok(last.resource_work_requests >= 5,
+       "resource work dem request sau activation")
+    eq(last.resource_work_buckets, 3,
+       "resource work dem ba bucket")
+    eq(last.resource_work_untrusted, last.resource_work_requests,
+       "resource work tach untrusted population")
+    eq(last.resource_work_would_reject, true,
+       "resource work shadow candidate")
+    ok(last.action_reason ~= "dynamic_guard:resource_work_budget",
+       "resource work shadow khong tao cause")
+
+    -- A first-party request is never a candidate merely because the same
+    -- resource accumulated anonymous work.
+    local human = dgctx("198.51.100.150", "/filter-page.html")
+    human.req_class = "navigation"
+    human.session_cookie_known = true
+    human.session_richness_own = 0.8
+    dynamic_guard.admit(human)
+    dynamic_guard.after(human)
+    eq(human.resource_work_would_reject, false,
+       "resource work first party khong candidate")
+
+    -- Queryless resources are outside this plane and do not create keys.
+    fake_ngx.var.args = nil
+    local no_query = dgctx("198.51.100.151", "/plain-page.html")
+    no_query.req_class = "navigation"
+    dynamic_guard.admit(no_query)
+    dynamic_guard.after(no_query)
+    eq(no_query.resource_work_id, nil,
+       "resource work queryless khong ghi state")
+
+    cfg.dynamic_guard.resource_work_budget = old_rwb
+    cfg.dynamic_guard.pressure.mode = old_pressure
+    cfg.dynamic_guard.server_pressure.mode = old_server_pressure
+    fake_ngx.var.args = nil
+    fake_ngx.var.upstream_status = nil
+    fake_ngx.var.upstream_response_time = nil
+end
+resource_work_contract()
+
 fake_ngx.shared.antibot_cache = Dict.new()
 fake_ngx.shared.antibot_cache.full = true
 local de_full = dgctx("198.51.100.121")

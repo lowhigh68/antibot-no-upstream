@@ -1001,6 +1001,8 @@ _M.endpoint_guard = {
 --   server_client: the same source spreading work over many hosted sites;
 --   path_spray: many distinct dynamic paths reinforced by slow completions;
 --   pressure: completed upstream seconds per docroot/wall-clock window.
+--   resource_work_budget: completed upstream seconds per bounded
+--                         docroot/query-resource shape (shadow first).
 --
 -- Production evidence from the two busiest/highest-attack nodes promoted the
 -- narrow source and structural axes independently.  Pressure is enforced only
@@ -1100,6 +1102,24 @@ _M.dynamic_guard = {
         min_buckets        = 3,
         exempt_richness    = 0.5,
         budget             = 360.0,
+    },
+    -- Resource-level completed work for distributed, low-rate expensive
+    -- queries.  This is deliberately separate from `completed_work_budget`:
+    -- the pressure cohort may mix crawler and browser traffic, while this key
+    -- is only the bounded resource/query shape under one docroot.  It starts
+    -- shadow-only; promotion requires a measured, non-mixed resource.
+    resource_work_budget = {
+        mode                 = "shadow",
+        status               = 429,
+        retry_after          = 3,
+        bucket_seconds       = 60,
+        window_buckets       = 10,
+        activation_requests  = 2,
+        min_requests         = 10,
+        min_buckets          = 3,
+        min_untrusted_share  = 0.80,
+        budget               = 360.0, -- provisional; shadow telemetry only
+        query_only           = true,
     },
     -- Protocol invariant, not a content signature: one request-target path
     -- must not contain a second absolute HTTP target serialized after a list

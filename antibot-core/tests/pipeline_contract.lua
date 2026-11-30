@@ -685,6 +685,16 @@ do
        "completed work cua so 10 bucket")
     eq((dg.completed_work_budget or {}).budget, 360.0,
        "completed work shadow budget dat 360s, chua enforce")
+    eq((dg.resource_work_budget or {}).mode, "shadow",
+       "resource work budget chi shadow")
+    eq((dg.resource_work_budget or {}).bucket_seconds, 60,
+       "resource work dung bucket thô 60 giay")
+    eq((dg.resource_work_budget or {}).window_buckets, 10,
+       "resource work cua so 10 bucket")
+    eq((dg.resource_work_budget or {}).query_only, true,
+       "resource work chi gom query-bearing resource")
+    eq((dg.resource_work_budget or {}).min_untrusted_share, 0.80,
+       "resource work doi ti le untrusted cao truoc khi promote")
     for _, threshold in ipairs({
         "min_hits", "max_paths", "min_costly", "min_inflight", "status",
     }) do
@@ -858,6 +868,8 @@ do
         " dgpath=", " dguri=", " dgpopen=", " dgpmode=",
         " qch=", " qcd=", " qcw=", " qcb=", " qcx=", " qcr=",
         " cwb=", " cwbn=", " cwbb=", " cwbwould=", " cwbev=",
+        " rwb=", " rwbn=", " rwbb=", " rwbu=", " rwbus=",
+        " rwbwould=", " rwbev=", " rwbid=",
         " dgpwould=", " dgphalf=", " dgpprobe=", " dgpwork=",
         " dgpn=", " dgpslow=", " dgpcand=", " dgptrans=",
         " dgppol=", " dgpsel=", " dgpswould=", " dgpsthr=",

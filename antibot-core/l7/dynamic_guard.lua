@@ -10,6 +10,8 @@
 --   4. completed upstream work per docroot and wall-clock window;
 --   5. whole-node completed work with evidence-bound selective shedding;
 --   6. client-aborted upstream work as telemetry only.
+--   7. resource/query-shape completed work for distributed low-rate queries
+--      (shadow by default; never keyed by raw query values or IP alone).
 --
 -- Slots are acquired only at the last common point before content/upstream and
 -- released in log phase.  Static hits, subrequests and local WAF/ban/challenge
@@ -18,6 +20,10 @@
 -- score.
 
 local _M  = {}
+-- Forward declarations: admit() is defined before the resource-work helpers
+-- below, but runs only after this module has finished loading.
+local resource_work_config
+local resource_work_eval
 local cfg = require "antibot.core.config"
 local policy = require "antibot.core.policy"
 local decision = require "antibot.core.decision"
@@ -931,19 +937,26 @@ local function reject(ctx, c, cause, status)
     ctx.action = "throttled"
     ctx.action_reason = "dynamic_guard:" .. tostring(cause)
     local security = cause == "uri_integrity" or cause == "path_spray"
-    local scope = cause == "server_pressure" and "server"
+    local scope = cause == "resource_work_budget" and "resource"
+        or (cause == "server_pressure" and "server"
         or (cause == "server_client" and "server_ip"
-        or (cause == "tenant_client" and "docroot_ip" or "docroot"))
+        or (cause == "tenant_client" and "docroot_ip" or "docroot")))
     decision.set(ctx, {
         kind = security and "security" or "capacity",
         source = "dynamic_guard", rule = cause,
         mode = "enforce", scope = scope,
-        subject = ctx.dynamic_server_pressure_cohort_id
+        subject = (cause == "resource_work_budget" and ctx.resource_work_id)
+            or ctx.dynamic_server_pressure_cohort_id
             or ctx.endpoint_scope or ctx.ip,
         upstream = false,
     })
     if status == 429 or status == 503 then
-        ngx.header["Retry-After"] = tostring(c.retry_after or 3)
+        local retry_after = c.retry_after or 3
+        if cause == "resource_work_budget"
+           and type(c.resource_work_budget) == "table" then
+            retry_after = c.resource_work_budget.retry_after or retry_after
+        end
+        ngx.header["Retry-After"] = tostring(retry_after)
     end
     ngx.header["Cache-Control"] = "no-store"
     ngx.status = status
@@ -1117,6 +1130,17 @@ function _M.admit(ctx)
         add("server_pressure", server_pressure_mode)
     end
 
+    -- Resource-level completed work is deliberately evaluated after the
+    -- first-party context is available.  It is shadow by default; promotion
+    -- is only safe for resources whose untrusted/trusted populations separate
+    -- in the observed telemetry.
+    local rwb_spec, rwb_mode = resource_work_config(c)
+    if rwb_mode == "enforce" then
+        local rwb_candidate = resource_work_eval(
+            dict, ctx, rwb_spec, rwb_mode, scope, t)
+        if rwb_candidate then add("resource_work_budget", rwb_mode) end
+    end
+
     if #causes > 0 then
         ctx.dynamic_guard_would_reject = true
         ctx.dynamic_guard_cause = table.concat(causes, ",")
@@ -1140,6 +1164,11 @@ function _M.admit(ctx)
             local server_spec = type(c.server_pressure) == "table"
                 and c.server_pressure or {}
             status = tonumber(server_spec.status) or 503
+        end
+        if cause == "resource_work_budget" then
+            local resource_spec = type(c.resource_work_budget) == "table"
+                and c.resource_work_budget or {}
+            status = tonumber(resource_spec.status) or 429
         end
         if cause == "uri_integrity" then
             local uri_spec = type(c.uri_integrity) == "table"
@@ -1404,6 +1433,142 @@ end
 -- completed upstream request over coarse buckets, so sequential low-rate
 -- crawlers cannot hide below a concurrency peak. It is shadow-only until a
 -- positive budget is configured.
+resource_work_config = function(c)
+    local spec = type(c.resource_work_budget) == "table"
+        and c.resource_work_budget or {}
+    return spec, tostring(spec.mode or "off")
+end
+
+local function resource_work_bucket(base, bucket, suffix)
+    return base .. ":b:" .. tostring(bucket) .. ":" .. suffix
+end
+
+local function resource_work_id(ctx, spec)
+    local query_only = spec.query_only ~= false
+    if query_only and query_shape(ctx) == "-" then return nil end
+    -- request_shape is bounded: it contains only method/class/lane, up to six
+    -- segment shapes, and a hash of query names.  Raw values never enter a
+    -- shared-dict key or telemetry field.
+    return digest("resource:" .. request_shape(ctx))
+end
+
+local function resource_work_state(dict, base, bucket, window_buckets)
+    local work, requests, buckets, untrusted = 0, 0, 0, 0
+    for b = bucket - window_buckets + 1, bucket do
+        local n = tonumber(dict:get(resource_work_bucket(base, b, "n"))) or 0
+        local w = tonumber(dict:get(resource_work_bucket(base, b, "work"))) or 0
+        local un = tonumber(dict:get(resource_work_bucket(base, b, "untrusted"))) or 0
+        requests = requests + n
+        work = work + w
+        untrusted = untrusted + un
+        if n > 0 then buckets = buckets + 1 end
+    end
+    return work, requests, buckets, math.max(requests - untrusted, 0), untrusted
+end
+
+local function resource_work_evidence(ctx, spec)
+    local exempt = tonumber(spec.exempt_richness) or 0.5
+    local cookie = ctx.session_cookie_known == true
+        and (tonumber(ctx.session_richness_own) or 0) >= exempt
+    local actor = ctx.actor_presented == true and ctx.actor_valid == true
+    local verified = ctx.verified == true
+    local first_party = cookie or actor or verified
+    local cookie_state = ctx.session_cookie_known == nil and "-"
+        or tostring(ctx.session_cookie_known)
+    return first_party, cookie, actor, verified, cookie_state
+end
+
+resource_work_eval = function(dict, ctx, spec, mode, scope, t)
+    local id = resource_work_id(ctx, spec)
+    if not id then return false end
+    local bucket_seconds = math.max(math.min(math.floor(
+        tonumber(spec.bucket_seconds) or 60), 300), 30)
+    local window_buckets = math.max(math.min(math.floor(
+        tonumber(spec.window_buckets) or 10), 60), 2)
+    local bucket = math.floor(t / bucket_seconds)
+    local base = "dg:rwb:" .. scope .. ":r:" .. id
+    local work, requests, buckets, trusted, untrusted = resource_work_state(
+        dict, base, bucket, window_buckets)
+    local share = requests > 0 and (untrusted / requests) or 0
+    local first_party = resource_work_evidence(ctx, spec)
+    local min_requests = math.max(math.floor(
+        tonumber(spec.min_requests) or 10), 1)
+    local min_buckets = math.max(math.min(math.floor(
+        tonumber(spec.min_buckets) or 3), window_buckets), 1)
+    local budget = tonumber(spec.budget)
+    local min_share = tonumber(spec.min_untrusted_share) or 0.8
+    local candidate = budget and budget > 0
+        and work >= budget and requests >= min_requests
+        and buckets >= min_buckets and share >= min_share
+        and not first_party
+
+    ctx.resource_work_id = id
+    ctx.resource_work = work
+    ctx.resource_work_requests = requests
+    ctx.resource_work_buckets = buckets
+    ctx.resource_work_trusted = trusted
+    ctx.resource_work_untrusted = untrusted
+    ctx.resource_work_untrusted_share = share
+    ctx.resource_work_would_reject = candidate and true or false
+    local _, cookie, actor, verified, cookie_state = resource_work_evidence(ctx, spec)
+    ctx.resource_work_evidence = string.format(
+        "ck=%s ckn=%s ap=%s v=%s", tostring(cookie), cookie_state,
+        tostring(actor), tostring(verified))
+    ctx.resource_work_mode = mode
+    return candidate
+end
+
+local function record_resource_work(dict, ctx, c, up, t)
+    local spec, mode = resource_work_config(c)
+    if mode == "off" or not up or not ctx.dynamic_guard_scope then return end
+    local id = resource_work_id(ctx, spec)
+    if not id then return end
+
+    local bucket_seconds = math.max(math.min(math.floor(
+        tonumber(spec.bucket_seconds) or 60), 300), 30)
+    local window_buckets = math.max(math.min(math.floor(
+        tonumber(spec.window_buckets) or 10), 60), 2)
+    local ttl = bucket_seconds * (window_buckets + 1) + 10
+    local bucket = math.floor(t / bucket_seconds)
+    local base = "dg:rwb:" .. ctx.dynamic_guard_scope .. ":r:" .. id
+    local activation = math.max(math.min(math.floor(
+        tonumber(spec.activation_requests) or 2), 10), 1)
+    local gate, gate_err = increment(dict, base .. ":g:" .. tostring(bucket),
+        1, ttl)
+    if not gate then
+        ctx.dynamic_guard_degraded = true
+        log_dict_error("resource_work_gate", gate_err)
+        return
+    end
+    if gate < activation then
+        ctx.resource_work_id = id
+        ctx.resource_work_mode = mode
+        return
+    end
+
+    local _, nerr = increment(dict,
+        resource_work_bucket(base, bucket, "n"), 1, ttl)
+    local _, werr = increment(dict,
+        resource_work_bucket(base, bucket, "work"), tonumber(up), ttl)
+    local first_party, cookie, actor, verified, cookie_state =
+        resource_work_evidence(ctx, spec)
+    local serr
+    if not first_party then
+        _, serr = increment(dict,
+            resource_work_bucket(base, bucket, "untrusted"), 1, ttl)
+    end
+    if nerr or werr or serr then
+        ctx.dynamic_guard_degraded = true
+        log_dict_error("resource_work_record", nerr or werr or serr)
+        return
+    end
+
+    resource_work_eval(dict, ctx, spec, mode, ctx.dynamic_guard_scope, t)
+    ctx.resource_work_evidence = string.format(
+        "ck=%s ckn=%s ap=%s v=%s", tostring(cookie), cookie_state,
+        tostring(actor), tostring(verified))
+end
+
 local function completed_work_config(c)
     local spec = type(c.completed_work_budget) == "table"
         and c.completed_work_budget or {}
@@ -1720,6 +1885,7 @@ function _M.after(ctx)
         record_path_cost(dict, ctx, c, up, t)
         record_pressure(dict, ctx, c, up, t)
         record_completed_work(dict, ctx, c, up, t)
+        record_resource_work(dict, ctx, c, up, t)
         record_server_pressure(dict, ctx, c, up, t)
     end
 end

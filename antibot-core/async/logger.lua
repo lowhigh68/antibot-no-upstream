@@ -723,6 +723,7 @@ function _M.run(ctx)
             " dgph=%s/%s dgpd=%s/%s dgpc=%s/%s dgpath=%s dguri=%s" ..
             " qch=%s qcd=%s qcw=%s qcb=%s qcx=%s qcr=%s" ..
             " cwb=%s cwbn=%s cwbb=%s cwbwould=%s cwbev=%s" ..
+            " rwb=%s rwbn=%s rwbb=%s rwbu=%s rwbus=%s rwbwould=%s rwbev=%s rwbid=%s" ..
             " dgpopen=%s dgpmode=%s dgpwould=%s dgphalf=%s dgpprobe=%s" ..
             " dgpwork=%s dgpn=%s dgpslow=%s dgpcand=%s dgptrans=%s" ..
             " dgppol=%s dgpsel=%s dgpswould=%s dgpsthr=%s dgpr=%s/%s" ..
@@ -767,6 +768,17 @@ function _M.run(ctx)
             tostring(ctx.completed_work_buckets or "-"),
             tostring(ctx.completed_work_would_reject or false),
             tostring(ctx.completed_work_evidence or "-"),
+            ctx.resource_work
+                and string.format("%.3f", ctx.resource_work) or "-",
+            tostring(ctx.resource_work_requests or "-"),
+            tostring(ctx.resource_work_buckets or "-"),
+            tostring(ctx.resource_work_untrusted or "-"),
+            ctx.resource_work_untrusted_share
+                and string.format("%.3f", ctx.resource_work_untrusted_share)
+                or "-",
+            tostring(ctx.resource_work_would_reject or false),
+            tostring(ctx.resource_work_evidence or "-"),
+            tostring(ctx.resource_work_id or "-"),
             tostring(ctx.dynamic_pressure_open or false),
             tostring(ctx.dynamic_pressure_mode or "-"),
             tostring(ctx.dynamic_pressure_would_reject or false),
