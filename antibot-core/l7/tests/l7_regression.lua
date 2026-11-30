@@ -3165,8 +3165,8 @@ end
 query_churn_contract()
 
 -- Completed-work budget: every completed upstream request is accumulated in
--- coarse buckets, but no budget is configured in production yet.  The test
--- enables a tiny synthetic budget to pin the telemetry and first-party gate.
+-- coarse buckets. Production has a 360s shadow budget; this test enables a
+-- tiny synthetic budget to pin the telemetry and first-party gate.
 local function completed_work_contract()
     fake_ngx.shared.antibot_cache = Dict.new()
     local old_work = cfg.dynamic_guard.completed_work_budget

@@ -683,8 +683,8 @@ do
        "completed work dung bucket thô 60 giay")
     eq((dg.completed_work_budget or {}).window_buckets, 10,
        "completed work cua so 10 bucket")
-    eq((dg.completed_work_budget or {}).budget, nil,
-       "completed work chua dat budget enforce")
+    eq((dg.completed_work_budget or {}).budget, 360.0,
+       "completed work shadow budget dat 360s, chua enforce")
     for _, threshold in ipairs({
         "min_hits", "max_paths", "min_costly", "min_inflight", "status",
     }) do

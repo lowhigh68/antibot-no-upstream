@@ -1086,8 +1086,11 @@ _M.dynamic_guard = {
         exempt_richness = 0.5,
     },
     -- Cumulative completed backend work for sequential low-rate crawlers.
-    -- No budget is set during the measurement phase: the axis records only
-    -- shadow telemetry until a fleet-wide first-party p99 is known.
+    -- The budget is intentionally SHADOW-only: it records would-be candidates
+    -- but cannot return 429 until a later promotion. 360s is above the
+    -- observed first-party maximum (329.5s) across the measured nodes, with a
+    -- small safety margin. Mixed cohorts remain telemetry-only and must not be
+    -- promoted until runtime has a cohort-purity veto.
     completed_work_budget = {
         mode               = "shadow",
         bucket_seconds     = 60,
@@ -1096,7 +1099,7 @@ _M.dynamic_guard = {
         min_requests       = 20,
         min_buckets        = 3,
         exempt_richness    = 0.5,
-        -- budget intentionally absent; absence means no candidate/enforcement.
+        budget             = 360.0,
     },
     -- Protocol invariant, not a content signature: one request-target path
     -- must not contain a second absolute HTTP target serialized after a list
