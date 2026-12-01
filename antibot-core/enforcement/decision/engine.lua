@@ -196,6 +196,80 @@ local function throttle_good_bot_rate(ctx)
     return true
 end
 
+-- Observe weak good-bot claims without treating the claim as a whitelist.
+--
+-- `good_bot_claimed` is intentionally not enough for the verified-bot ceiling:
+-- a Facebook/Meta link-preview request may be genuine while its DNS proof is
+-- absent or delayed.  Conversely, letting an unverified claim run at unlimited
+-- speed can keep a PHP worker busy (the production example was a handful of
+-- 3--6s HTML requests).  Keep this governor independent from the global
+-- `good_bot_rate`: host+bot+minute scope prevents one tenant from affecting
+-- another, and shadow mode records the would-be ceiling without changing any
+-- verdict.  There is no ban path here; enforce, when explicitly selected by an
+-- operator, is a short 429 only.
+local function throttle_weak_good_bot_claim(ctx)
+    local conf = cfg.rate and cfg.rate.good_bot_claimed_rate
+    if not conf or conf.enabled ~= true then return false end
+    if ctx.good_bot_claimed ~= true or ctx.good_bot_verified == true then
+        return false
+    end
+    -- Never pace a browser that merely contains a crawler token in a wrapped
+    -- UA, nor a request carrying established first-party proof.  This keeps
+    -- the future enforce switch from turning a genuine Facebook share/open
+    -- into a user-visible 429.
+    if ctx.browser_wrapped_claim == true then return false end
+    if ctx.actor_presented == true and ctx.actor_valid == true then
+        return false
+    end
+    if ctx.session_cookie_known == true
+       and (tonumber(ctx.session_richness_own) or 0) >= 0.5 then
+        return false
+    end
+    -- A corroborative ASN is useful evidence even if the full verifier has not
+    -- completed yet; leave it on the normal scoring path rather than pacing it
+    -- with the weakest claims.
+    if ctx.good_bot_asn_corroborative == true then return false end
+
+    local req = ctx.req or {}
+    local host = tostring(req.host or ngx.var.host or ctx.endpoint_scope or "unknown")
+        :lower():gsub("[^%w%._%-]", "_")
+    local bot = tostring(ctx.good_bot_name or "unknown")
+        :lower():gsub("[^%w%._%-]", "_")
+    local window = tonumber(conf.window) or 60
+    if window < 1 then window = 60 end
+    local limit = tonumber(conf.limit) or 30
+    if limit < 1 then limit = 1 end
+    local bucket = math.floor(ngx.time() / window)
+    local key = "gb_claim:" .. host .. ":" .. bot .. ":" .. bucket
+    local count, err = pool.safe_incr(key, window + 5)
+
+    ctx.good_bot_claim_rate_observed = true
+    ctx.good_bot_claim_rate_mode = tostring(conf.mode or "shadow")
+    ctx.good_bot_claim_rate_count = tonumber(count)
+    ctx.good_bot_claim_rate_limit = limit
+    ctx.good_bot_claim_rate_host = host
+    ctx.good_bot_claim_rate_degraded = count == nil
+    ctx.good_bot_claim_rate_would = count ~= nil and count > limit or false
+
+    if count == nil or count <= limit then return false end
+    if conf.mode ~= "enforce" then return false end
+
+    ctx.action        = "throttled"
+    ctx.action_reason = "good_bot_claim_rate"
+    decision.set(ctx, {
+        kind = "capacity", source = "goodbot_claim_rate",
+        rule = "weak_claim", mode = "enforce", scope = "host_principal",
+        subject = bot, upstream = false,
+    })
+    ngx.status = 429
+    ngx.header["Retry-After"]   = tostring(tonumber(conf.retry_after) or 60)
+    ngx.header["Cache-Control"] = "no-cache"
+    ngx.header["Content-Type"]  = "text/plain"
+    ngx.say("Rate limited - retry after ", tostring(tonumber(conf.retry_after) or 60), "s")
+    ngx.exit(429)
+    return true
+end
+
 local function classify_request(qs)
     -- HARD short-circuit: undeniable abuse
     if #qs >= HARD_QS_LEN then
@@ -555,6 +629,14 @@ function _M.run(ctx)
         if throttle_good_bot_rate(ctx) then
             return "throttled"
         end
+    end
+
+    -- Weak claims (not verified, not ASN-corroborated) get an independent,
+    -- host-scoped shadow governor.  It never blocks Facebook or any other
+    -- claimant in the default configuration; it only exposes whether a short
+    -- 429 would have protected this host from repeated preview work.
+    if throttle_weak_good_bot_claim(ctx) then
+        return "throttled"
     end
 
     local raw_score  = ctx.score or 0

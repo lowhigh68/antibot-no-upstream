@@ -695,6 +695,15 @@ do
        "resource work chi gom query-bearing resource")
     eq((dg.resource_work_budget or {}).min_untrusted_share, 0.80,
        "resource work doi ti le untrusted cao truoc khi promote")
+    local gbc = real.rate.good_bot_claimed_rate or {}
+    eq(gbc.enabled, true,
+       "weak good-bot claim governor duoc bat de do")
+    eq(gbc.mode, "shadow",
+       "weak good-bot claim governor mac dinh shadow")
+    eq(gbc.window, 60,
+       "weak good-bot claim dung cua so mot phut")
+    eq(gbc.limit, 30,
+       "weak good-bot claim khong ha tran global")
     for _, threshold in ipairs({
         "min_hits", "max_paths", "min_costly", "min_inflight", "status",
     }) do
@@ -892,6 +901,13 @@ do
     for _, field in ipairs({ " epq=", " epck=" }) do
         ok(logger_src:find(field, 1, true) ~= nil,
            "logger giu cot REST query/cookie " .. field)
+    end
+    for _, field in ipairs({
+        " gbc=", " gbcmode=", " gbchost=", " gbcbot=", " gbcn=",
+        " gbclim=", " gbcwould=", " gbcdeg=",
+    }) do
+        ok(logger_src:find(field, 1, true) ~= nil,
+           "logger giu cot weak good-bot claim governor " .. field)
     end
     for _, field in ipairs({
         " epsif=", " epsifmode=", " epsifgate=", " epsifover=", " epsifdeg=",

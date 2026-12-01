@@ -422,6 +422,23 @@ _M.rate = {
         promotion_threshold_2 = 30,   -- score >= 30  -> +2 tier
         retry_after           = 60,   -- 429 Retry-After header value
     },
+
+    -- Weak good-bot claims (for example a Facebook link-preview UA whose
+    -- DNS/ASN proof has not completed).  This is deliberately a SEPARATE,
+    -- host-scoped governor: it does not lower the global good_bot_rate and it
+    -- can never create a ban.  Shadow is the production default; an operator
+    -- may promote one policy after measuring `gbc*` in antibot.log.
+    --
+    -- A claim is counted only when it is not fully verified and has no
+    -- corroborative ASN proof.  The key is gb_claim:<host>:<bot>:<minute>, so
+    -- Facebook activity on one tenant cannot consume another tenant's budget.
+    good_bot_claimed_rate = {
+        enabled      = true,
+        mode         = "shadow",
+        window       = 60,
+        limit        = 30,
+        retry_after  = 60,
+    },
 }
 
 -- L7 admission control — phanh tai nguyen cuc bo, DOC LAP voi bot scoring.

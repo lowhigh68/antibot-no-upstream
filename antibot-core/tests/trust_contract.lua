@@ -317,12 +317,19 @@ do
             classes = { default = 40 }, map = {},
             promotion_threshold_1 = 10, promotion_threshold_2 = 30,
             aggression_decay_ttl = 600, retry_after = 60,
+        }, good_bot_claimed_rate = {
+            enabled = true, mode = "shadow", window = 60,
+            limit = 2, retry_after = 30,
         } },
     }
     local monitor_values = {}
+    local incr_values = {}
     package.loaded["antibot.core.redis_pool"] = {
         safe_get = function(k) return monitor_values[k] end,
-        safe_incr = function() return 1 end,
+        safe_incr = function(k)
+            incr_values[k] = (incr_values[k] or 0) + 1
+            return incr_values[k]
+        end,
     }
     package.loaded["antibot.core.operator_network"] =
         assert(loadfile(src .. "core/operator_network.lua"))()
@@ -339,6 +346,47 @@ do
         header = {}, say = function() end, exit = function() end,
     }
     local engine = assert(loadfile(src .. "enforcement/decision/engine.lua"))()
+
+    -- Weak claimed bots are measured per host+bot, but shadow mode must not
+    -- change the verdict.  A Facebook claim on host A must not consume host B's
+    -- budget, and verified bots must bypass this weak-claim meter entirely.
+    local weak_claim = {
+        score = 0, score_multiplier = 1, req_class = "navigation",
+        sess_len = 0, ip = "203.0.113.90",
+        good_bot_claimed = true, good_bot_verified = false,
+        good_bot_asn_corroborative = false,
+        good_bot_name = "facebookexternalhit", bot_ua = "good_bot_claimed",
+        req = { method = "GET", uri = "/", host = "a.test" },
+    }
+    engine.run(weak_claim)
+    engine.run(weak_claim)
+    engine.run(weak_claim)
+    eq(weak_claim.good_bot_claim_rate_would, true,
+       "weak claim records would after host budget")
+    eq(weak_claim.action, "allow",
+       "weak claim shadow never throttles or blocks Facebook")
+    local other_host = {
+        score = 0, score_multiplier = 1, req_class = "navigation",
+        sess_len = 0, ip = "203.0.113.91",
+        good_bot_claimed = true, good_bot_verified = false,
+        good_bot_asn_corroborative = false,
+        good_bot_name = "facebookexternalhit", bot_ua = "good_bot_claimed",
+        req = { method = "GET", uri = "/", host = "b.test" },
+    }
+    engine.run(other_host)
+    eq(other_host.good_bot_claim_rate_would, false,
+       "weak claim budget is isolated per host")
+    local verified_claim = {
+        score = 0, score_multiplier = 1, req_class = "navigation",
+        sess_len = 0, ip = "203.0.113.92",
+        good_bot_claimed = true, good_bot_verified = true,
+        good_bot_name = "facebookexternalhit",
+        req = { method = "GET", uri = "/", host = "a.test" },
+    }
+    engine.run(verified_claim)
+    eq(verified_claim.good_bot_claim_rate_observed, nil,
+       "verified good bot does not enter weak claim meter")
+
     local guarded = {
         score = 100, score_multiplier = 1, req_class = "navigation",
         fp_quality = 1, sess_len = 0, ua = "Googlebot/2.1",

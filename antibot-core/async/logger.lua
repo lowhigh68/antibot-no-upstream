@@ -563,6 +563,24 @@ function _M.run(ctx)
             ctx.good_bot_rate_limit or 0)
     end
 
+    -- Weak good-bot claim governor.  This is host-scoped and shadow by
+    -- default; logging it separately keeps the existing global good-bot rate
+    -- telemetry unchanged.  `gbcwould=true` means only "a short 429 would have
+    -- fired" -- it is never a ban and is not a verdict by itself.
+    local gbclaim_str = ""
+    if ctx.good_bot_claim_rate_observed then
+        gbclaim_str = string.format(
+            " gbc=1 gbcmode=%s gbchost=%s gbcbot=%s gbcn=%s gbclim=%s" ..
+            " gbcwould=%s gbcdeg=%s",
+            tostring(ctx.good_bot_claim_rate_mode or "-"),
+            tostring(ctx.good_bot_claim_rate_host or "-"),
+            tostring(ctx.good_bot_name or "-"),
+            tostring(ctx.good_bot_claim_rate_count or "-"),
+            tostring(ctx.good_bot_claim_rate_limit or "-"),
+            tostring(ctx.good_bot_claim_rate_would or false),
+            tostring(ctx.good_bot_claim_rate_degraded or false))
+    end
+
     -- Good-bot verification provenance.  Emit only after a request entered
     -- the verification lane, so ordinary traffic does not grow.  In
     -- particular, `gbv=dns_timeout|dns_degraded` lets production distinguish
@@ -1279,7 +1297,7 @@ function _M.run(ctx)
         " ip=%s rip=%s ua=%s tls13=%s h2=%s ja3=%s ja3p=%s ja3c=%d j3m=%.2f" ..
         " score=%.1f eff=%s mult=%s action=%s beacon=%s richness=%.2f rown=%s ckn=%s inapp=%.2f" ..
         " dev=%s sf=%d chm=%d m=%s ct=%s cl=%d rl=%d na=%d" ..
-        " top=%s reason=%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s",
+        " top=%s reason=%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s",
         os.date("%Y-%m-%d %H:%M:%S"),
         ngx.time(),
         host,
@@ -1387,6 +1405,7 @@ function _M.run(ctx)
         throttle_str,
         tier_str,
         gbrate_str,
+        gbclaim_str,
         gbverify_str,
         intel_str,
         auth_str,
