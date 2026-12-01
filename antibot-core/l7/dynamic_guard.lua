@@ -432,10 +432,11 @@ local function observe_query_churn(dict, ctx, c, scope, source, t)
     ctx.query_churn_hits = hits
     ctx.query_churn_distinct = queries
 
-    -- Shadow-only candidate telemetry.  A bucket is evidence when it has at
-    -- least min_queries distinct query shards.  Count the current bucket and
-    -- the immediately preceding buckets; no URI/parameter vocabulary is
-    -- retained and no cause/verdict is added here.
+    -- Raw candidate telemetry.  A bucket is evidence when it has at least
+    -- min_queries distinct query shards. Count the current bucket and the
+    -- immediately preceding buckets; no URI/parameter vocabulary is retained.
+    -- A separate selective gate below may promote only a dominant, populated
+    -- page source to a short 429.
     local bucket_count = 0
     for back = 0, min_buckets - 1 do
         local prior = bucket - back
@@ -462,16 +463,35 @@ local function observe_query_churn(dict, ctx, c, scope, source, t)
     end
     ctx.query_churn_bucket_count = bucket_count
     ctx.query_churn_exclusive = exclusive
-    ctx.query_churn_exclusive_ratio = eligible and eligible > 0
-        and (exclusive_count / eligible) or nil
+    local eligible_num = tonumber(eligible)
+    local exclusive_ratio = eligible_num and eligible_num > 0
+        and (exclusive_count / eligible_num) or nil
+    ctx.query_churn_exclusive_ratio = exclusive_ratio
     local candidate = queries >= min_queries
         and bucket_count >= min_buckets
         and exclusive
+    local min_eligible = math.max(math.floor(
+        tonumber(spec.min_eligible) or 20), 1)
+    local min_ratio = tonumber(spec.min_exclusive_ratio) or 0.70
+    if min_ratio < 0 then min_ratio = 0 end
+    if min_ratio > 1 then min_ratio = 1 end
+    local selective = candidate
+        and eligible_num ~= nil
+        and eligible_num >= min_eligible
+        and exclusive_ratio ~= nil
+        and exclusive_ratio >= min_ratio
+        and lane == "page"
+        and ctx.actor_presented ~= true
+        and ctx.verified ~= true
     -- Keep the pre-candidate shape nil (as qch/qcd do for non-query traffic)
     -- so callers can distinguish "not a candidate" from an observed false
     -- verdict.  The logger emits qcw=false for both cases intentionally.
     ctx.dynamic_query_candidate = candidate and true or nil
     ctx.dynamic_query_would_reject = candidate and true or nil
+    ctx.dynamic_query_selective_candidate = selective and true or nil
+    ctx.dynamic_query_selective_would = selective
+        and tostring(spec.selective_mode or "shadow") == "enforce"
+        or false
     return false
 end
 
@@ -1101,6 +1121,10 @@ function _M.admit(ctx)
     if not miss_bypass then
         observe_query_churn(dict, ctx, c, scope, source, t)
     end
+    local query_spec = type(c.query_churn) == "table" and c.query_churn or {}
+    if ctx.dynamic_query_selective_candidate then
+        add("query_churn", tostring(query_spec.selective_mode or "shadow"))
+    end
 
     local uri_invalid, uri_mode = observe_uri_integrity(ctx, c)
     if uri_invalid then add("uri_integrity", uri_mode) end
@@ -1152,6 +1176,9 @@ function _M.admit(ctx)
         ctx.dynamic_guard_released = true
         ctx.dynamic_guard_admitted = false
         local cause = enforced[1]
+        if cause == "query_churn" then
+            ctx.dynamic_query_rejected = true
+        end
         if cause == "pressure" then
             ctx.dynamic_pressure_selective_rejected = true
         elseif cause == "server_pressure" then
@@ -1169,6 +1196,9 @@ function _M.admit(ctx)
             local resource_spec = type(c.resource_work_budget) == "table"
                 and c.resource_work_budget or {}
             status = tonumber(resource_spec.status) or 429
+        end
+        if cause == "query_churn" then
+            status = tonumber(query_spec.selective_status) or 429
         end
         if cause == "uri_integrity" then
             local uri_spec = type(c.uri_integrity) == "table"

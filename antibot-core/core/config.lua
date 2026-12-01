@@ -1103,6 +1103,15 @@ _M.dynamic_guard = {
         min_queries    = 10,
         min_buckets    = 3,
         exempt_richness = 0.5,
+        -- Selective promotion: raw qcw remains telemetry, while only a
+        -- source that dominates a sufficiently populated page bucket may get
+        -- a short 429.  This is not a ban and never applies to application
+        -- lanes or first-party evidence.
+        min_eligible   = 20,
+        min_exclusive_ratio = 0.70,
+        selective_mode = "enforce",
+        selective_status = 429,
+        selective_retry_after = 3,
     },
     -- Cumulative completed backend work for sequential low-rate crawlers.
     -- The budget is intentionally SHADOW-only: it records would-be candidates

@@ -677,6 +677,16 @@ do
        "query churn shadow can ba bucket")
     eq((dg.query_churn or {}).exempt_richness, 0.5,
        "query churn shadow mien richness rieng")
+    eq((dg.query_churn or {}).min_eligible, 20,
+       "query churn selective can mau so toi thieu")
+    eq((dg.query_churn or {}).min_exclusive_ratio, 0.70,
+       "query churn selective can ti le doc quyen")
+    eq((dg.query_churn or {}).selective_mode, "enforce",
+       "query churn chi enforce candidate page doc quyen")
+    eq((dg.query_churn or {}).selective_status, 429,
+       "query churn selective dung 429")
+    eq((dg.query_churn or {}).selective_retry_after, 3,
+       "query churn selective lui lai ngan")
     eq((dg.completed_work_budget or {}).mode, "shadow",
        "completed work budget chi shadow")
     eq((dg.completed_work_budget or {}).bucket_seconds, 60,
@@ -876,6 +886,7 @@ do
         " dgthr=", " dgcause=", " dgph=", " dgpd=", " dgpc=",
         " dgpath=", " dguri=", " dgpopen=", " dgpmode=",
         " qch=", " qcd=", " qcw=", " qcb=", " qcx=", " qcr=",
+        " qchsel=", " qchwould=", " qchreject=",
         " cwb=", " cwbn=", " cwbb=", " cwbwould=", " cwbev=",
         " rwb=", " rwbn=", " rwbb=", " rwbu=", " rwbus=",
         " rwbwould=", " rwbev=", " rwbid=",

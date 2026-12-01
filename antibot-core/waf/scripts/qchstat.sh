@@ -64,10 +64,12 @@ function getv(name) { return (name in field) ? field[name] : "-" }
     qcd = getv("qcd")
     if (qch !~ /^[0-9]+$/ || qcd !~ /^[0-9]+$/) next
     numeric++
-    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
         qch, qcd, getv("class"), getv("domain"), getv("ckn"),
         getv("rown"), getv("apresent"), getv("dgup"), getv("dgtn"),
-        getv("qcw"), getv("qcb"), getv("qcx"), getv("qcr")
+        getv("qcw"), getv("qcb"), getv("qcx"), getv("qcr"),
+        getv("qchsel"), getv("qchwould"), getv("qchreject"),
+        getv("action"), getv("reason"), getv("dgcause")
 }
 END { printf "%d %d %d\n", rows + 0, schema + 0, numeric + 0 > meta }
 ' > "$DATA"
@@ -139,11 +141,40 @@ summary upstream_ge_2s "$TMP/slow"
 echo
 echo "=== QUERY CHURN SHADOW TELEMETRY ==="
 echo "would_qch=$(LC_ALL=C awk -F '\t' '$10 == "true" {n++} END {print n+0}' "$DATA")"
+echo "selective_would_qch=$(LC_ALL=C awk -F '\t' '$15 == "true" {n++} END {print n+0}' "$DATA")"
 echo "exclusive=$(LC_ALL=C awk -F '\t' '$12 == "true" {n++} END {print n+0}' "$DATA")"
 LC_ALL=C awk -F '\t' 'BEGIN {n=0; x=0} {n++; if ($12 == "true") x++} END {
     if (n) printf "exclusive_rate=%.3f (%d/%d)\n", x/n, x, n
     else print "exclusive_rate=- (0/0)"
 }' "$DATA"
+
+echo
+echo "=== SELECTIVE CANDIDATE AUDIT ==="
+AUDIT="$TMP/audit"
+LC_ALL=C awk -F '\t' '
+BEGIN { raw=sel=strong=actor=rej=0 }
+{
+  if ($10 == "true") raw++
+  if ($14 == "true") {
+    sel++
+    if ($5 == "true" && $6 != "-" && $6+0 >= 0.50) strong++
+    if ($7 == "true") actor++
+    if ($16 == "true") rej++
+    action[$17]++
+    cause[$19]++
+    domain[$4]++
+  }
+}
+END {
+  printf "raw_candidates=%d\nselective_candidates=%d\n", raw, sel
+  printf "strong_cookie=%d\nactor_presented=%d\nrejected=%d\n", strong, actor, rej
+  for (a in action) printf "action[%s]=%d\n", a, action[a]
+  for (c in cause) printf "cause[%s]=%d\n", c, cause[c]
+  print "top_domains:"
+  for (d in domain) printf "%d %s\n", domain[d], d
+}' "$DATA" > "$AUDIT"
+sed -n '1,/^top_domains:$/p' "$AUDIT"
+sed '1,/^top_domains:$/d' "$AUDIT" | LC_ALL=C sort -rn | sed -n '1,20p'
 LC_ALL=C awk -F '\t' '$13 ~ /^[0-9]+([.][0-9]+)?$/ {v=$13+0; n++; sum+=v} END {
     if (n) printf "exclusive_ratio_mean=%.3f samples=%d\n", sum/n, n
     else print "exclusive_ratio_mean=- samples=0"

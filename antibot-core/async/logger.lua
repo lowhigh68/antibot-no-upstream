@@ -740,6 +740,7 @@ function _M.run(ctx)
             " dgwould=%s dgthr=%s dgcause=%s" ..
             " dgph=%s/%s dgpd=%s/%s dgpc=%s/%s dgpath=%s dguri=%s" ..
             " qch=%s qcd=%s qcw=%s qcb=%s qcx=%s qcr=%s" ..
+            " qchsel=%s qchwould=%s qchreject=%s" ..
             " cwb=%s cwbn=%s cwbb=%s cwbwould=%s cwbev=%s" ..
             " rwb=%s rwbn=%s rwbb=%s rwbu=%s rwbus=%s rwbwould=%s rwbev=%s rwbid=%s" ..
             " dgpopen=%s dgpmode=%s dgpwould=%s dgphalf=%s dgpprobe=%s" ..
@@ -780,6 +781,9 @@ function _M.run(ctx)
             ctx.query_churn_exclusive_ratio
                 and string.format("%.3f", ctx.query_churn_exclusive_ratio)
                 or "-",
+            tostring(ctx.dynamic_query_selective_candidate or false),
+            tostring(ctx.dynamic_query_selective_would or false),
+            tostring(ctx.dynamic_query_rejected or false),
             ctx.completed_work
                 and string.format("%.3f", ctx.completed_work) or "-",
             tostring(ctx.completed_work_requests or "-"),

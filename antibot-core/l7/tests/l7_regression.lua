@@ -2922,6 +2922,47 @@ ok(candidate_last.action_reason ~= "dynamic_guard:query_churn",
    "query candidate khong tao cause")
 eq(#exits, 0, "query candidate khong goi ngx.exit")
 
+-- Selective promotion is a separate, evidence-gated path.  It requires a
+-- populated page denominator and a dominant anonymous source, then returns a
+-- short 429; it must not turn the raw qcw telemetry into a blanket ban.
+fake_ngx.shared.antibot_cache = Dict.new()
+cfg.dynamic_guard.query_churn = {
+    mode = "shadow", window = 10, query_shards = 64,
+    max_query_bytes = 256, min_queries = 10, min_buckets = 3,
+    exempt_richness = 0.5, min_eligible = 20,
+    min_exclusive_ratio = 0.70, selective_mode = "enforce",
+    selective_status = 429, selective_retry_after = 3,
+}
+clock = 3550
+local selective_last
+for bucket = 0, 2 do
+    for i = 1, 20 do
+        clock = 3550 + bucket * 10 + i - 1
+        fake_ngx.var.uri = "/selective"
+        local filter = "s" .. tostring(bucket) .. "-" .. tostring((i - 1) % 10)
+        fake_ngx.var.request_uri = "/selective?filter=" .. filter
+        fake_ngx.var.args = "filter=" .. filter
+        local item = dgctx("198.51.100.138", "/selective")
+        item.req_class = "navigation"
+        local _, selective_exit = dynamic_guard.admit(item)
+        selective_last = item
+        if bucket == 2 and i == 20 then
+            eq(selective_exit, true, "selective query candidate tra 429")
+        end
+    end
+end
+eq(selective_last.dynamic_query_selective_candidate, true,
+   "selective query candidate du dieu kien")
+eq(selective_last.dynamic_query_selective_would, true,
+   "selective query candidate ghi would")
+eq(selective_last.dynamic_query_rejected, true,
+   "selective query candidate ghi rejected")
+eq(selective_last.action_reason, "dynamic_guard:query_churn",
+   "selective query reason on dinh")
+eq(exits[#exits], 429, "selective query dung 429, khong ban")
+cfg.dynamic_guard.query_churn = old_query_churn
+fake_ngx.shared.antibot_cache = Dict.new()
+
 -- One-bucket high churn is not enough evidence.  This directly pins the
 -- persistence gate that separates a one-shot crawler from a campaign.
 fake_ngx.shared.antibot_cache = Dict.new()
