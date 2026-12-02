@@ -2937,7 +2937,9 @@ clock = 3550
 local selective_last
 for bucket = 0, 2 do
     for i = 1, 20 do
-        clock = 3550 + bucket * 10 + i - 1
+        -- Keep all 20 requests in one 10-second bucket so the selective
+        -- denominator can satisfy min_eligible=20.
+        clock = 3550 + bucket * 10
         fake_ngx.var.uri = "/selective"
         local filter = "s" .. tostring(bucket) .. "-" .. tostring((i - 1) % 10)
         fake_ngx.var.request_uri = "/selective?filter=" .. filter
@@ -2960,7 +2962,6 @@ eq(selective_last.dynamic_query_rejected, true,
 eq(selective_last.action_reason, "dynamic_guard:query_churn",
    "selective query reason on dinh")
 eq(exits[#exits], 429, "selective query dung 429, khong ban")
-cfg.dynamic_guard.query_churn = old_query_churn
 fake_ngx.shared.antibot_cache = Dict.new()
 
 -- One-bucket high churn is not enough evidence.  This directly pins the
