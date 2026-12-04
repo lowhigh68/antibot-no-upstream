@@ -16,6 +16,11 @@ raw=$(curl -fsS --max-time 1 --connect-timeout 1 "$STATUS_URL" 2>/dev/null) || e
 busy=$(printf '%s\n' "$raw" | awk -F: '$1=="BusyWorkers"{gsub(/[[:space:]]/,"",$2);print $2;exit}')
 max=$(printf '%s\n' "$raw" | awk -F: '$1=="MaxRequestWorkers"{gsub(/[[:space:]]/,"",$2);print $2;exit}')
 
+# Apache mod_status does not expose MaxRequestWorkers on every 2.4 build.
+# Supply the active MPM value once in the service environment in that case;
+# never infer it from IdleWorkers (which is only a current spare count).
+if [ -z "$max" ]; then max=${ANTIBOT_HTTPD_MAX_WORKERS:-}; fi
+
 case "$busy" in (''|*[!0-9]*) exit 0;; esac
 case "$max" in (''|*[!0-9]*|0) exit 0;; esac
 [ "$busy" -le "$max" ] || exit 0
