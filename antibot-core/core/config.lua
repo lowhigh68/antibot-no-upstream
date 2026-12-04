@@ -1267,6 +1267,16 @@ _M.l7_surge_guard = {
     slot_retention_seconds = 300,
     state_ttl              = 300,
     sample_interval        = 1, -- at most one ordinary row/host/second
+
+    -- Host-scoped promotion only.  The fleet default remains shadow even when
+    -- a single virtual host is under a confirmed slow-fanout incident.  Keys
+    -- are exact normalized site_scope hosts; values may override the capacity
+    -- fields above.  An empty map is intentional: no host is promoted by
+    -- merely deploying this capability.
+    host_overrides = {
+        -- ["example.test"] = { mode = "enforce", max_inflight = 20,
+        --     status = 503, retry_after = 2 },
+    },
 }
 
 -- Per-host backend circuit breaker.  Unlike admission (pre-set request

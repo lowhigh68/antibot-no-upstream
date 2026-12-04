@@ -779,6 +779,43 @@ eq(other_exit, false, "host khac van duoc cap slot")
 eq(fake_ngx.shared.antibot_cache:get("sg:other.test:slot:11"), 1,
    "counter duoc tach theo server_name")
 
+-- Host-scoped promotion: the fleet default remains shadow, while an explicit
+-- host override may shed only untrusted requests at the capacity boundary.
+-- First-party evidence is retained and does not consume a rejected slot.
+fake_ngx.shared.antibot_cache = Dict.new()
+cfg.l7_surge_guard.mode = "shadow"
+cfg.l7_surge_guard.host_overrides = {
+    ["enforce.test"] = {
+        mode = "enforce", status = 503, retry_after = 2,
+        max_inflight = 2, surge_ratio = 0.75, recover_ratio = 0.50,
+    },
+}
+clock = 960
+sgvars("enforce.test", "0.100")
+local he1, he2, he3 = sgctx("dynamic"), sgctx("dynamic"), sgctx("dynamic")
+surge.admit(he1); surge.admit(he2)
+local _, he3_exit = surge.admit(he3)
+eq(he3_exit, true, "host override shed request vuot qua suc chua")
+eq(he3.action_reason, "l7_surge:host_capacity",
+   "host override ghi dung ly do capacity")
+eq(he3.surge_rejected, true, "host override danh dau rejected")
+eq(fake_ngx.shared.antibot_cache:get("sg:enforce.test:slot:16"), 2,
+   "rollback slot cua request bi shed")
+surge.after(he3)
+eq(fake_ngx.shared.antibot_cache:get("sg:enforce.test:slot:16"), 2,
+   "request bi shed khong bi tru slot lan hai")
+
+local human = sgctx("dynamic")
+human.session_cookie_known = true
+human.session_richness_own = 0.80
+local _, human_exit = surge.admit(human)
+eq(human_exit, false, "first-party duoc giu lai trong host shed")
+eq(human.surge_disposition, "keep_first_party",
+   "first-party disposition duoc ghi")
+surge.after(human)
+surge.after(he1); surge.after(he2)
+cfg.l7_surge_guard.host_overrides = nil
+
 -- The late atomic gate must use this request's own incr return.  Re-reading a
 -- current bucket that already includes later workers can make several workers
 -- all reject and roll back valid slots at once.

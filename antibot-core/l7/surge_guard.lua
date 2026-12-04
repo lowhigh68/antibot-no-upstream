@@ -3,11 +3,11 @@
 -- This module is deliberately Lua-only.  It reuses `antibot_cache`, never
 -- touches Redis, and never treats capacity pressure as bot evidence.
 --
--- There are two access-phase calls:
---   * before(): cheap early gate using the number of already admitted dynamic
---     requests.  In enforce mode a full host is rejected before WAF/Redis work.
---   * admit(): atomic slot acquisition, called only after WAF/antibot has
---     decided that the request may continue to content/upstream.
+-- There are two access-phase calls.  `before()` is intentionally telemetry-only;
+-- `admit()` is the atomic slot acquisition point after WAF/antibot has decided
+-- that the request may continue to content/upstream.  The fleet default is
+-- shadow.  A host can opt into enforcement through the exact host allowlist in
+-- config, and only requests without first-party evidence are shed.
 --
 -- after() releases exactly one acquired slot in log phase.  Therefore static
 -- hits, subrequests, WAF blocks, challenges and local 429/503 responses never
@@ -20,6 +20,8 @@
 local _M  = {}
 local cfg = require "antibot.core.config"
 local policy = require "antibot.core.policy"
+local decision = require "antibot.core.decision"
+local site_scope = require "antibot.core.site_scope"
 
 local last_dict_error = 0
 
@@ -58,15 +60,78 @@ local function dictionary()
 end
 
 local function safe_host()
-    -- Never key capacity state by the raw Host header.  server_name is the
-    -- virtual host selected by Nginx and has bounded fleet cardinality.
-    local host = ngx.var.server_name
-    if not host or host == "" then host = "unknown" end
-    host = tostring(host):lower():gsub("[^%w%.%-_:]", "_")
-    if #host > 96 then
-        host = (ngx.md5 and ngx.md5(host):sub(1, 16)) or host:sub(1, 96)
+    -- Use the fleet-wide canonical vhost scope, never the raw Host header.
+    -- This keeps host overrides and all other per-site state on the same key.
+    return site_scope.host()
+end
+
+local function host_config(c, host)
+    local overrides = type(c.host_overrides) == "table"
+        and c.host_overrides or nil
+    local override = overrides and overrides[host]
+    if type(override) ~= "table" then return nil end
+    if override.enabled == false or tostring(override.mode or "") ~= "enforce" then
+        return nil
     end
-    return host ~= "" and host or "unknown"
+
+    -- Keep the override deliberately shallow and limited to this module's
+    -- scalar capacity knobs.  It cannot replace the global policy table or
+    -- enable enforcement through an arbitrary nested value.
+    local out = {}
+    for _, name in ipairs({
+        "enabled", "mode", "status", "retry_after", "max_inflight",
+        "surge_ratio", "recover_ratio", "recovery_seconds",
+        "slot_bucket_seconds", "slot_retention_seconds", "state_ttl",
+        "sample_interval", "first_party_richness",
+    }) do
+        out[name] = c[name]
+    end
+    for _, name in ipairs({
+        "enabled", "mode", "status", "retry_after", "max_inflight",
+        "surge_ratio", "recover_ratio", "recovery_seconds",
+        "slot_bucket_seconds", "slot_retention_seconds", "state_ttl",
+        "sample_interval", "first_party_richness",
+    }) do
+        if override[name] ~= nil then out[name] = override[name] end
+    end
+    out.mode = "enforce"
+    return out
+end
+
+local function first_party(ctx, c)
+    if not ctx then return false end
+    if ctx.whitelisted == true or ctx.admin == true then return true end
+    if ctx.verified == true then return true end
+    if ctx.actor_presented == true and ctx.actor_valid == true then return true end
+    local richness = tonumber(ctx.session_richness_own) or 0
+    local minimum = tonumber(c.first_party_richness) or 0.5
+    return ctx.session_cookie_known == true and richness >= minimum
+end
+
+local function reject_host(ctx, c, host, count, limit)
+    ctx.surge_rejected = true
+    ctx.surge_released = true -- the slot is rolled back before this call
+    ctx.surge_would_reject = true
+    ctx.surge_disposition = "shed_host"
+    ctx.action = "throttled"
+    ctx.action_reason = "l7_surge:host_capacity"
+    decision.set(ctx, {
+        kind = "capacity", source = "l7_surge_guard",
+        rule = "host_capacity", mode = "enforce", scope = "host",
+        subject = host, upstream = false,
+    })
+    local status = tonumber(c.status) or 503
+    if status == 429 or status == 503 then
+        ngx.header["Retry-After"] = tostring(c.retry_after or 2)
+    end
+    ngx.header["Cache-Control"] = "no-store"
+    ngx.header["Content-Type"] = "text/plain"
+    ngx.header["X-Bot-Action"] = "throttled"
+    ngx.status = status
+    ngx.say(status == 503 and "Service temporarily unavailable."
+        or "Too many dynamic requests. Please retry later.")
+    ngx.exit(status)
+    return false, true
 end
 
 local function key(host, suffix)
@@ -266,20 +331,6 @@ local function reconcile_state(dict, ctx, c, host, count, t)
     return new_state, limit
 end
 
--- `reject()` DA GO 12-10 cung voi hai nhanh `enforce` goi no — khong con noi
--- goi nao. No tung dat `action = "throttled"` + `action_reason =
--- "l7_surge:capacity"` roi `ngx.exit(503)` kem `Retry-After`.
---
--- Go CA HAM chu khong de lai: mot ham `reject` khong ai goi, trong mot module
--- mang ten "guard", la moi de nguoi sau tin rang module nay con chan. Cap
--- `action`/`action_reason` cua no cung khong con xuat hien trong log, nen mot
--- truy van `reason=l7_surge:capacity` gio dung bang 0 — DO LA Y MUON, khong
--- phai cot chet.
---
--- Muon bat lai: can CA ba thu — `mode = "enforce"` o `config.lua`, dung lai ham
--- nay, va mot phep do MOI bac bo so cu (787 luot 503 tren domain da FP,
--- admission chan 0). Thu ba la thu kho nhat, va do la chu y.
-
 local function max_upstream_time(raw)
     if not raw or raw == "" or raw == "-" then return nil end
     local maximum
@@ -290,26 +341,9 @@ local function max_upstream_time(raw)
     return maximum
 end
 
--- Early access gate.  It cannot acquire a slot here because WAF/challenge may
--- still terminate the request; doing so would count blocked work as backend
--- concurrency.  It only rejects a host that is already at capacity in enforce
--- mode.  admit() remains the atomic authority for races between workers.
--- ── NHANH `enforce` DA GO 12-10-2026 — do xong, ket luan KHONG enforce ──
---
--- Phep do (ba may, cung cua so): `sgn` dinh **111** so voi `max_inflight = 20`;
--- **787 luot** se bi 503, va chung roi tren dung domain DA co FP; con admission
--- (phanh tai CHINH, `project_l7_admission`) chan **0** o p99 12/80. Tuc nguong
--- nay ban khach that truoc khi no cham mot bot nao.
---
--- Nang `max_inflight` len ~150 chi de telemetry im — khong phai mot phep do.
---
--- Giu `mode = "shadow"` chu KHONG dat `"off"`: `off` thoat o dau `admit()`
--- TRUOC khi dem, nen no giet ca telemetry. Nguoi dung chot 11-10 la "go TINH
--- TOAN, giu telemetry", nen cot `sgn=/sgwould=/sglim=` phai con ghi.
---
--- `before()` gio khong lam gi ngoai tra `true`: o shadow no da `return true,
--- false` ngay (nhanh `c.mode ~= "enforce"`), nen GO than ham khong doi hanh vi
--- mot request nao. Giu lai ham de `init.lua` khong phai doi diem goi.
+-- Early access is telemetry-only.  It must not reserve a slot before WAF or a
+-- challenge can terminate the request.  `admit()` remains the sole atomic
+-- authority, including the host allowlist enforcement path and worker races.
 function _M.before(ctx)
     local c = conf(ctx)
     if not c.enabled or c.mode == "off" or not dynamic_request(ctx) then
@@ -345,8 +379,10 @@ function _M.admit(ctx)
     end
 
     local host = safe_host()
+    local host_c = host_config(c, host)
+    local effective = host_c or c
     local t = now()
-    local bucket_seconds, _, ttl = slot_settings(c)
+    local bucket_seconds, _, ttl = slot_settings(effective)
     local bucket = math.floor(t / bucket_seconds)
     local request_slot_key = slot_key(host, bucket)
     local bucket_count, err = increment(dict, request_slot_key, ttl)
@@ -371,25 +407,24 @@ function _M.admit(ctx)
     -- of re-reading it.  Concurrent later increments must not make several
     -- workers all believe they were the unique (limit + 1) request and roll
     -- back valid slots together.
-    local count = total_inflight(dict, host, c, t, bucket_count)
-    local state, limit = reconcile_state(dict, ctx, c, host, count, t)
+    local count = total_inflight(dict, host, effective, t, bucket_count)
+    local state, limit = reconcile_state(dict, ctx, effective, host, count, t)
 
-    -- `sgwould=` la GIA TRI CON LAI cua module sau khi go nhanh enforce (12-10):
-    -- no tra loi "neu bat thi bao nhieu luot bi 503" ma khong 503 ai. Dat NGOAI
-    -- moi nhanh mode, nen no song du module khong con quyet dinh gi.
-    --
-    -- NHANH `enforce` DA GO. No tung: rollback phep cong atomic cua CHINH request
-    -- nay, dat `surge_released` de log phase khong tru lan hai, roi `reject(...)`
-    -- voi state `"shed"`. Ca khoi do chi chay khi `c.mode == "enforce"`, va
-    -- `config.lua` chua bao gio dat gia tri do tren production — nen go no KHONG
-    -- doi hanh vi mot request nao dang chay.
-    --
-    -- Ly do go thay vi de ngu: mot nhanh quyet dinh khong bao gio chay la no, va
-    -- repo nay da co tien le chu thich bien ho cho nhanh DA GO
-    -- (`feedback_read_code_not_comments` ca 5). So do: 787 luot se 503 tren dung
-    -- domain da FP, admission chan 0 — `project_shadow_het_han` muc 2.
+    -- `sgwould=` is always telemetry.  Only an exact host entry with
+    -- `mode="enforce"` can shed a request; the fleet-wide mode remains shadow.
     if count > limit then
         if ctx then ctx.surge_would_reject = true end
+        if host_c and not first_party(ctx, effective) then
+            local rolled, roll_err = decrement(dict, request_slot_key, ttl)
+            if rolled == nil then
+                ctx.surge_degraded = true
+                log_dict_error("host_reject_rollback", roll_err)
+                return true, false
+            end
+            return reject_host(ctx, effective, host, count, limit)
+        elseif host_c then
+            ctx.surge_disposition = "keep_first_party"
+        end
     end
     return true, false
 end
@@ -413,7 +448,9 @@ function _M.after(ctx)
 
     local host = ctx.surge_host or safe_host()
     local t = now()
-    local _, _, ttl, retention = slot_settings(c)
+    local host_c = host_config(c, ctx.surge_host or safe_host())
+    local effective = host_c or c
+    local _, _, ttl, retention = slot_settings(effective)
 
     ctx.surge_duration = math.max(t - (tonumber(ctx.surge_admit_at) or t), 0)
     ctx.surge_upstream_time = max_upstream_time(ngx.var.upstream_response_time)
@@ -440,12 +477,12 @@ function _M.after(ctx)
     -- it would add six shared-dict gets to every request only to derive a
     -- telemetry value.  If this slot was still inside the counted horizon and
     -- existed, the immediately-before-release observation is remaining + 1.
-    local remaining = total_inflight(dict, host, c, t)
+    local remaining = total_inflight(dict, host, effective, t)
     local current = remaining
     if within_horizon and err ~= "not found" then current = current + 1 end
     ctx.surge_observed = current
     ctx.surge_remaining = remaining
-    reconcile_state(dict, ctx, c, host, remaining, t)
+    reconcile_state(dict, ctx, effective, host, remaining, t)
 
     local interval = math.max(tonumber(c.sample_interval) or 1, 0.1)
     local bucket = math.floor(t / interval)
