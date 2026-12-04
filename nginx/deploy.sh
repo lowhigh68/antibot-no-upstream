@@ -305,6 +305,119 @@ install -m 0750 "$MONITOR_IP_SRC" "$MONITOR_IP_DST"
 find "$TARGET_DIR/waf/scripts" "$TARGET_DIR/intelligence/threat/scripts" \
      -type f -name '*.sh' -exec chmod 0755 {} + 2>/dev/null || :
 
+# Install the loopback-only Apache status endpoint and snapshot timer.  The
+# Lua guard consumes one atomic snapshot for the whole origin; no per-domain
+# nginx edit is needed.  Missing/non-Apache nodes stay fail-open.
+install_origin_guard() {
+    local httpd_bin status_conf httpd_conf service_file timer_file
+    local status_had=0 include_had=0 status_backup include_backup
+    httpd_bin=$(command -v httpd 2>/dev/null || true)
+    if [ ! -x "$httpd_bin" ] && [ ! -x /usr/sbin/httpd ]; then
+        echo "    origin guard: httpd khong co, bo qua (fail-open)"
+        return 0
+    fi
+    [ -x "$httpd_bin" ] || httpd_bin=/usr/sbin/httpd
+    status_conf=/etc/httpd/conf/extra/httpd-antibot-status.conf
+    httpd_conf=/etc/httpd/conf/httpd.conf
+    service_file=/etc/systemd/system/antibot-origin-snapshot.service
+    timer_file=/etc/systemd/system/antibot-origin-snapshot.timer
+    install -d -m 0755 /etc/httpd/conf/extra
+
+    if [ -e "$status_conf" ]; then
+        if ! grep -qE '^[[:space:]]*Listen[[:space:]]+127\.0\.0\.1:8099([[:space:]]|$)' "$status_conf" \
+           || ! grep -q 'ServerName antibot-status.local' "$status_conf"; then
+            echo "    origin guard: bo qua status config tuy chinh (khong ghi de)"
+            return 0
+        fi
+        status_had=1
+        status_backup="$TMPD/httpd-antibot-status.conf.bak"
+        cp -p "$status_conf" "$status_backup"
+    fi
+    cat > "$status_conf" <<'EOF'
+# Managed by antibot deploy.sh — loopback-only origin telemetry.
+ExtendedStatus On
+
+Listen 127.0.0.1:8099
+
+<VirtualHost 127.0.0.1:8099>
+    ServerName antibot-status.local
+    <Location /server-status>
+        SetHandler server-status
+        Require local
+    </Location>
+</VirtualHost>
+EOF
+    chmod 0644 "$status_conf"
+
+    if ! grep -qF 'Include conf/extra/httpd-antibot-status.conf' "$httpd_conf"; then
+        include_had=0
+        include_backup="$TMPD/httpd.conf.bak"
+        cp -p "$httpd_conf" "$include_backup"
+        printf '\nInclude conf/extra/httpd-antibot-status.conf\n' >> "$httpd_conf"
+    else
+        include_had=1
+    fi
+
+    if ! "$httpd_bin" -t >/dev/null 2>&1; then
+        echo "    origin guard: httpd -t that bai, khoi phuc"
+        if [ "$status_had" -eq 1 ]; then cp -p "$status_backup" "$status_conf"; else rm -f "$status_conf"; fi
+        if [ "$include_had" -eq 0 ] && [ -f "$include_backup" ]; then cp -p "$include_backup" "$httpd_conf"; fi
+        return 1
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        if ! systemctl reload httpd >/dev/null 2>&1 && ! "$httpd_bin" -k graceful >/dev/null 2>&1; then
+            echo "    origin guard: reload httpd that bai, khoi phuc"
+            if [ "$status_had" -eq 1 ]; then cp -p "$status_backup" "$status_conf"; else rm -f "$status_conf"; fi
+            if [ "$include_had" -eq 0 ] && [ -f "$include_backup" ]; then cp -p "$include_backup" "$httpd_conf"; fi
+            return 1
+        fi
+    elif ! "$httpd_bin" -k graceful >/dev/null 2>&1; then
+        echo "    origin guard: graceful httpd that bai, khoi phuc"
+        if [ "$status_had" -eq 1 ]; then cp -p "$status_backup" "$status_conf"; else rm -f "$status_conf"; fi
+        if [ "$include_had" -eq 0 ] && [ -f "$include_backup" ]; then cp -p "$include_backup" "$httpd_conf"; fi
+        return 1
+    fi
+
+    cat > "$service_file" <<EOF
+[Unit]
+Description=Antibot Apache origin snapshot
+After=httpd.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $TARGET_DIR/waf/scripts/antibot-origin-snapshot.sh
+Environment=ANTIBOT_HTTPD_STATUS_URL=http://127.0.0.1:8099/server-status?auto
+EOF
+    cat > "$timer_file" <<'EOF'
+[Unit]
+Description=Refresh antibot origin snapshot
+
+[Timer]
+OnBootSec=5s
+OnUnitActiveSec=5s
+AccuracySec=1s
+Unit=antibot-origin-snapshot.service
+
+[Install]
+WantedBy=timers.target
+EOF
+    chmod 0644 "$service_file" "$timer_file"
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload
+        if curl -fsS --max-time 3 'http://127.0.0.1:8099/server-status?auto' | grep -q '^BusyWorkers:'; then
+            systemctl enable --now antibot-origin-snapshot.timer >/dev/null
+            echo "    origin guard: status 127.0.0.1:8099 + timer OK"
+        else
+            echo "    origin guard: status chua san sang; timer chua bat"
+        fi
+    fi
+}
+
+if ! install_origin_guard; then
+    echo "HUY: cai origin guard that bai; KHONG tiep tuc nginx reload."
+    exit 1
+fi
+
 # DAU BAN — PHAI ghi SAU rsync, vi buoc tren dung `--delete` va se xoa chinh
 # file nay neu no da nam san trong $TARGET_DIR.
 #

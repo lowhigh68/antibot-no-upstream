@@ -18,8 +18,33 @@ max=$(printf '%s\n' "$raw" | awk -F: '$1=="MaxRequestWorkers"{gsub(/[[:space:]]/
 
 # Apache mod_status does not expose MaxRequestWorkers on every 2.4 build.
 # Supply the active MPM value once in the service environment in that case;
-# never infer it from IdleWorkers (which is only a current spare count).
+# if absent, derive it from the active mpm_* block.  Never infer it from
+# IdleWorkers (which is only a current spare count).
 if [ -z "$max" ]; then max=${ANTIBOT_HTTPD_MAX_WORKERS:-}; fi
+if [ -z "$max" ] && command -v httpd >/dev/null 2>&1; then
+    mpm=$(httpd -M 2>/dev/null |
+        awk '/mpm_(event|worker|prefork)_module/ {print $1; exit}')
+    case "$mpm" in
+        mpm_event_module)   block=mpm_event_module ;;
+        mpm_worker_module)  block=mpm_worker_module ;;
+        mpm_prefork_module) block=mpm_prefork_module ;;
+        *)                  block= ;;
+    esac
+    if [ -n "$block" ]; then
+        for conf in /etc/httpd/conf/extra/httpd-mpm.conf \
+                    /etc/httpd/conf.d/*.conf; do
+            [ -f "$conf" ] || continue
+            max=$(awk -v block="$block" '
+                $0 ~ "<IfModule[[:space:]]+" block "[[:space:]]*>" {inside=1; next}
+                inside && $0 ~ /^[[:space:]]*MaxRequestWorkers[[:space:]]+/ {
+                    print $2; exit
+                }
+                inside && $0 ~ /^[[:space:]]*<\\/IfModule>/ {inside=0}
+            ' "$conf")
+            [ -n "$max" ] && break
+        done
+    fi
+fi
 
 case "$busy" in (''|*[!0-9]*) exit 0;; esac
 case "$max" in (''|*[!0-9]*|0) exit 0;; esac
