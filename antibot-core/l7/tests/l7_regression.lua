@@ -4638,6 +4638,14 @@ ok(verified_admit_pos > waf_pos,
    "verified fast path acquires surge slot only after WAF")
 ok(init_src:find("if not exited then admit_dynamic%(ctx%) end") ~= nil,
    "normal pipeline acquires slot only when enforcement did not exit")
+local richness_pos = assert(init_src:find("layer%s*=%s*session_richness"))
+local access_pos = assert(init_src:find("local _, access_exit = access_layer%.run%(ctx%)"))
+local admit_dynamic_pos = assert(init_src:find(
+    "if not exited then admit_dynamic%(ctx%) end", access_pos))
+ok(richness_pos < admit_dynamic_pos,
+   "session richness is computed before late surge admission")
+ok(access_pos < admit_dynamic_pos,
+   "whitelist/access evidence is resolved before late surge admission")
 
 local surge_after_pos = assert(init_src:find("l7_surge%.after%(ctx%)"))
 local dynamic_after_pos = assert(init_src:find("dynamic_guard%.after%(ctx%)"))

@@ -448,7 +448,10 @@ function _M.after(ctx)
 
     local host = ctx.surge_host or safe_host()
     local t = now()
-    local host_c = host_config(c, ctx.surge_host or safe_host())
+    -- Reuse the host captured at admit time.  Apart from avoiding redundant
+    -- normalization, this prevents a malformed/mutated context from releasing
+    -- a slot under a different host key than the one it acquired.
+    local host_c = host_config(c, host)
     local effective = host_c or c
     local _, _, ttl, retention = slot_settings(effective)
 

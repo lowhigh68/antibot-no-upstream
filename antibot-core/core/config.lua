@@ -1270,9 +1270,10 @@ _M.l7_surge_guard = {
 
     -- Host-scoped promotion only.  The fleet default remains shadow even when
     -- a single virtual host is under a confirmed slow-fanout incident.  Keys
-    -- are exact normalized site_scope hosts; values may override the capacity
-    -- fields above.  An empty map is intentional: no host is promoted by
-    -- merely deploying this capability.
+    -- are exact normalized site_scope hosts (the first server_name of the
+    -- selected vhost, lower-cased and without a trailing dot); values may
+    -- override the capacity fields above.  An empty map is intentional: no
+    -- host is promoted by merely deploying this capability.
     host_overrides = {
         -- ["example.test"] = { mode = "enforce", max_inflight = 20,
         --     status = 503, retry_after = 2 },

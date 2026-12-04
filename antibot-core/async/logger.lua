@@ -1156,9 +1156,10 @@ function _M.run(ctx)
     if ctx.surge_sampled or ctx.surge_transition or ctx.surge_would_reject
        or ctx.surge_degraded or ctx.surge_slot_expired then
         surge_str = string.format(
-            " sg=%s sgmode=%s sgn=%s sglim=%s sguse=%s sgleft=%s sgwould=%s sgdur=%s sgup=%s sgtrans=%s sgdeg=%s sgexp=%s",
+            " sg=%s sgmode=%s sgdisp=%s sgn=%s sglim=%s sguse=%s sgleft=%s sgwould=%s sgdur=%s sgup=%s sgtrans=%s sgdeg=%s sgexp=%s",
             tostring(ctx.surge_state or "-"),
             tostring(ctx.surge_mode or "-"),
+            tostring(ctx.surge_disposition or "-"),
             tostring(ctx.surge_sample_count or ctx.surge_observed
                 or ctx.surge_inflight or "-"),
             tostring(ctx.surge_limit or "-"),
