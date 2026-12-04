@@ -1175,6 +1175,32 @@ function _M.run(ctx)
             tostring(ctx.surge_slot_expired or false))
     end
 
+    -- Adaptive origin-capacity telemetry.  The values come from one shared
+    -- dict snapshot imported by a background timer; no collector I/O occurs in
+    -- this request/log path.  Emit only when a valid snapshot was observed or
+    -- it produced a candidate, keeping ordinary rows compact.
+    local origin_str = ""
+    -- Do not append ~100 bytes to every dynamic request.  The collector log
+    -- carries the full origin sample; request-level fields are limited to the
+    -- existing once-per-host surge sample, a candidate, or a degraded path.
+    if ctx.origin_guard_would
+       or (ctx.origin_guard_seen and (ctx.surge_sampled
+           or ctx.surge_transition or ctx.surge_degraded)) then
+        origin_str = string.format(
+            " ogp=%s ogbusy=%s ogmax=%s ogfa=%s ogfm=%s oglim=%s ogwould=%s ogmode=%s ogorigin=%s",
+            ctx.origin_guard_pressure
+                and string.format("%.3f", ctx.origin_guard_pressure) or "-",
+            tostring(ctx.origin_guard_busy or "-"),
+            tostring(ctx.origin_guard_max or "-"),
+            tostring(ctx.origin_guard_fpm_active or "-"),
+            tostring(ctx.origin_guard_fpm_max or "-"),
+            tostring(ctx.origin_guard_limit or "-"),
+            tostring(ctx.origin_guard_would or false),
+            tostring((require "antibot.core.config".l7_origin_guard or {}).mode
+                or "-"),
+            tostring(ctx.origin_guard_origin or "-"))
+    end
+
     -- Per-host circuit breaker telemetry.  Emit only for the once-per-second
     -- evaluator, state transition, probe, or a request that would be/was shed;
     -- CLOSED traffic therefore does not add fields to every log line.
@@ -1302,7 +1328,7 @@ function _M.run(ctx)
         " ip=%s rip=%s ua=%s tls13=%s h2=%s ja3=%s ja3p=%s ja3c=%d j3m=%.2f" ..
         " score=%.1f eff=%s mult=%s action=%s beacon=%s richness=%.2f rown=%s ckn=%s inapp=%.2f" ..
         " dev=%s sf=%d chm=%d m=%s ct=%s cl=%d rl=%d na=%d" ..
-        " top=%s reason=%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s",
+        " top=%s reason=%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s",
         os.date("%Y-%m-%d %H:%M:%S"),
         ngx.time(),
         host,
@@ -1421,6 +1447,7 @@ function _M.run(ctx)
         waf_str,
         admission_str,
         surge_str,
+        origin_str,
         circuit_str
     )
     line = line .. endpoint_str .. automation_str

@@ -22,6 +22,7 @@ local cfg = require "antibot.core.config"
 local policy = require "antibot.core.policy"
 local decision = require "antibot.core.decision"
 local site_scope = require "antibot.core.site_scope"
+local origin_guard = require "antibot.l7.origin_guard"
 
 local last_dict_error = 0
 
@@ -108,16 +109,16 @@ local function first_party(ctx, c)
     return ctx.session_cookie_known == true and richness >= minimum
 end
 
-local function reject_host(ctx, c, host, count, limit)
+local function reject_host(ctx, c, host, count, limit, reason, rule)
     ctx.surge_rejected = true
     ctx.surge_released = true -- the slot is rolled back before this call
     ctx.surge_would_reject = true
     ctx.surge_disposition = "shed_host"
     ctx.action = "throttled"
-    ctx.action_reason = "l7_surge:host_capacity"
+    ctx.action_reason = reason or "l7_surge:host_capacity"
     decision.set(ctx, {
         kind = "capacity", source = "l7_surge_guard",
-        rule = "host_capacity", mode = "enforce", scope = "host",
+        rule = rule or "host_capacity", mode = "enforce", scope = "host",
         subject = host, upstream = false,
     })
     local status = tonumber(c.status) or 503
@@ -410,6 +411,13 @@ function _M.admit(ctx)
     local count = total_inflight(dict, host, effective, t, bucket_count)
     local state, limit = reconcile_state(dict, ctx, effective, host, count, t)
 
+    -- The adaptive origin signal is imported by a worker-0 timer.  It is
+    -- evaluated after the ordinary slot count, so the request pays one cheap
+    -- shared-dict read and the exact same rollback path as host enforcement.
+    -- A missing/stale snapshot is fail-open.  First-party evidence remains the
+    -- final exemption and is checked here, immediately before any 503.
+    local origin_would = origin_guard.evaluate(ctx, count)
+
     -- `sgwould=` is always telemetry.  Only an exact host entry with
     -- `mode="enforce"` can shed a request; the fleet-wide mode remains shadow.
     if count > limit then
@@ -425,6 +433,21 @@ function _M.admit(ctx)
         elseif host_c then
             ctx.surge_disposition = "keep_first_party"
         end
+    end
+
+    if origin_would and origin_guard.should_enforce()
+       and not first_party(ctx, effective) then
+        local adaptive_limit = tonumber(ctx.origin_guard_limit) or limit
+        local rolled, roll_err = decrement(dict, request_slot_key, ttl)
+        if rolled == nil then
+            ctx.surge_degraded = true
+            log_dict_error("origin_reject_rollback", roll_err)
+            return true, false
+        end
+        return reject_host(ctx, effective, host, count, adaptive_limit,
+            "l7_surge:origin_capacity", "origin_capacity")
+    elseif origin_would then
+        ctx.surge_disposition = "keep_first_party"
     end
     return true, false
 end

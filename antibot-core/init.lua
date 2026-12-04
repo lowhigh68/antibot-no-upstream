@@ -27,6 +27,7 @@ local endpoint_policy    = require "antibot.waf.endpoint_policy"
 local endpoint_guard     = require "antibot.l7.endpoint_guard"
 local l7_circuit         = require "antibot.l7.circuit_breaker"
 local l7_surge           = require "antibot.l7.surge_guard"
+local origin_guard       = require "antibot.l7.origin_guard"
 local detection_layer    = require "antibot.detection"
 local bot_lite_verify    = require "antibot.detection.bot.lite_verify"
 local res_ip_counter     = require "antibot.l7.rate.res_ip_counter"
@@ -453,6 +454,13 @@ function _M.init_worker()
     -- Chay tren moi worker nhan chi phi va delete race len N lan ma khong tang
     -- do bao phu.  Worker 0 da la owner cua cac periodic fleet job ben duoi.
     if worker0 then mem_guard.start() end
+    if worker0 then
+        local ok_origin, origin_err = origin_guard.start()
+        if not ok_origin then
+            ngx.log(ngx.ERR, "[init_worker] origin guard timer failed: ",
+                    tostring(origin_err))
+        end
+    end
 
     -- P1.1 persistent policy.  This is the ONLY filesystem read in the policy
     -- lifecycle of a worker; request handlers use the compiled RAM object.

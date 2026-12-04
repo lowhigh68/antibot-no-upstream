@@ -266,6 +266,11 @@ package.loaded["antibot.l7.surge_guard"] = {
         end
     end,
 }
+package.loaded["antibot.l7.origin_guard"] = {
+    start = function() counts.origin_timer = (counts.origin_timer or 0) + 1 end,
+    evaluate = function() return false end,
+    should_enforce = function() return false end,
+}
 
 package.loaded["antibot.detection.fleet"] = {
     run = function() event("fleet.run"); return true, false end,

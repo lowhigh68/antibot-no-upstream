@@ -1280,6 +1280,23 @@ _M.l7_surge_guard = {
     },
 }
 
+-- Adaptive origin-capacity input.  A small external collector periodically
+-- writes an atomic key=value snapshot (see nginx/scripts/antibot-origin-snapshot.sh).
+-- Worker 0 imports it into antibot_cache; request handlers only read that
+-- shared-dict snapshot.  Keep shadow until Apache/PHP-FPM normal distributions
+-- have been measured.  Missing/stale snapshots fail open and never shed.
+_M.l7_origin_guard = {
+    enabled             = true,
+    mode                = "shadow", -- shadow | enforce | off
+    snapshot_path       = "/run/antibot/httpd-guard.status",
+    refresh_seconds     = 5,
+    stale_seconds       = 30,
+    pressure_ratio      = 0.85,
+    host_share           = 0.20,
+    fallback_host_limit  = 20,
+    min_host_inflight    = 20,
+}
+
 -- Per-host backend circuit breaker.  Unlike admission (pre-set request
 -- budgets), this control learns whether Apache/PHP is actually slow or failing
 -- and temporarily sheds only dynamic work for the affected virtual host.
