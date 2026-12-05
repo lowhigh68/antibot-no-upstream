@@ -161,6 +161,7 @@ lua_suite "$RESTY" "$HERE/routes_test.lua" || rc=1
 echo
 echo "── l7 (admission + circuit breaker) ──────────────────"
 lua_suite "$RESTY" "${ANTIBOT_SRC}l7/tests/l7_regression.lua" || rc=1
+lua_suite "$RESTY" "${ANTIBOT_SRC}tests/origin_guard_contract.lua" || rc=1
 
 # Root pipeline contract: unit test tung layer khong the bat duoc mot terminal
 # exit dat sai cho lam dynamic request ne `surge.admit()`. Bo nay spy dependency
@@ -447,6 +448,10 @@ sh_suite qchstat_test "$HERE/qchstat_test.sh" || rc=1
 echo
 echo "-- cwbstat.sh (completed-work distribution, deduplicated) --"
 sh_suite cwbstat_test "$HERE/cwbstat_test.sh" || rc=1
+
+echo
+echo "-- ogstat.sh (origin-guard shadow deadline contract) --"
+sh_suite ogstat_test "$HERE/ogstat_test.sh" || rc=1
 
 echo
 echo "-- qchreplay.sh (offline historical incident replay) ----"

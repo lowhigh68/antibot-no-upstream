@@ -1298,6 +1298,11 @@ _M.l7_origin_guard = {
     -- Shadow-only sampling floor.  Do not use fallback_host_limit here:
     -- without FPM capacity it would suppress all useful candidates.
     shadow_min_host_inflight = 4,
+    -- Shadow deadline: 2026-12-12 (7 days, including a weekend cycle).
+    -- Reject if numerator / ogwould < 0.80, where numerator is
+    -- ogwould=true + sgdisp=origin_shadow + ckn=false. Promote review is
+    -- allowed only when that ratio is >= 0.80 and ogwould >= 30. Otherwise
+    -- keep telemetry and do not switch mode to enforce.
 }
 
 -- Per-host backend circuit breaker.  Unlike admission (pre-set request
