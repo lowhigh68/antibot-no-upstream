@@ -9,6 +9,16 @@ OUT=${ANTIBOT_ORIGIN_SNAPSHOT:-/run/antibot/httpd-guard.status}
 LOG=${ANTIBOT_ORIGIN_LOG:-/var/log/antibot/httpd-guard.log}
 STATUS_URL=${ANTIBOT_HTTPD_STATUS_URL:-http://127.0.0.1/server-status?auto}
 TMP="${OUT}.tmp.$$"
+HTTPD_BIN=${ANTIBOT_HTTPD_BIN:-}
+
+# systemd has a deliberately small PATH on some DirectAdmin/AlmaLinux hosts;
+# do not depend on `command -v httpd` there.
+if [ -z "$HTTPD_BIN" ]; then
+    HTTPD_BIN=$(command -v httpd 2>/dev/null || true)
+fi
+if [ -z "$HTTPD_BIN" ] && [ -x /usr/sbin/httpd ]; then
+    HTTPD_BIN=/usr/sbin/httpd
+fi
 
 mkdir -p "${OUT%/*}" "${LOG%/*}" 2>/dev/null || exit 1
 
@@ -21,8 +31,8 @@ max=$(printf '%s\n' "$raw" | awk -F: '$1=="MaxRequestWorkers"{gsub(/[[:space:]]/
 # if absent, derive it from the active mpm_* block.  Never infer it from
 # IdleWorkers (which is only a current spare count).
 if [ -z "$max" ]; then max=${ANTIBOT_HTTPD_MAX_WORKERS:-}; fi
-if [ -z "$max" ] && command -v httpd >/dev/null 2>&1; then
-    mpm=$(httpd -M 2>/dev/null |
+if [ -z "$max" ] && [ -x "$HTTPD_BIN" ]; then
+    mpm=$("$HTTPD_BIN" -M 2>/dev/null |
         awk '/mpm_(event|worker|prefork)_module/ {print $1; exit}')
     case "$mpm" in
         mpm_event_module)   block=mpm_event_module ;;
