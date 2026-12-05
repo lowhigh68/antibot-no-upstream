@@ -308,9 +308,22 @@ find "$TARGET_DIR/waf/scripts" "$TARGET_DIR/intelligence/threat/scripts" \
 # Install the loopback-only Apache status endpoint and snapshot timer.  The
 # Lua guard consumes one atomic snapshot for the whole origin; no per-domain
 # nginx edit is needed.  Missing/non-Apache nodes stay fail-open.
+# Khoi phuc dong `Include` da them, vao DUNG file da bi cham.
+restore_include() {
+    [ "$include_had" -eq 0 ] || return 0
+    [ -n "${include_target:-}" ] || return 0
+    if [ -f "${include_backup:-}" ]; then
+        cp -p "$include_backup" "$include_target"
+    else
+        # File chua ton tai truoc khi ta ghi: go dong da them, giu phan con lai.
+        grep -vF "$include_line" "$include_target" > "$include_target.tmp"             && mv -f -- "$include_target.tmp" "$include_target"
+    fi
+}
+
 install_origin_guard() {
     local httpd_bin status_conf httpd_conf service_file timer_file
     local status_had=0 include_had=0 status_backup include_backup
+    local include_conf include_line include_target
     httpd_bin=$(command -v httpd 2>/dev/null || true)
     if [ ! -x "$httpd_bin" ] && [ ! -x /usr/sbin/httpd ]; then
         echo "    origin guard: httpd khong co, bo qua (fail-open)"
@@ -319,6 +332,16 @@ install_origin_guard() {
     [ -x "$httpd_bin" ] || httpd_bin=/usr/sbin/httpd
     status_conf=/etc/httpd/conf/extra/httpd-antibot-status.conf
     httpd_conf=/etc/httpd/conf/httpd.conf
+    include_line='Include conf/extra/httpd-antibot-status.conf'
+    # `httpd.conf` thuoc DirectAdmin: `custombuild` ghi de IM LANG, nen mot dong
+    # `Include` them vao do bien mat sau `./build rewrite_confs` va guard chet
+    # KHONG canh bao. `httpd-includes.conf` la file DA danh cho include cua
+    # nguoi van hanh. KHONG hardcode duong do: chi dung khi `httpd.conf` THAT SU
+    # include no, vi mot dong ghi vao file khong ai include cung la guard chet.
+    include_conf=
+    if grep -qF 'httpd-includes.conf' "$httpd_conf" 2>/dev/null; then
+        include_conf=/etc/httpd/conf/extra/httpd-includes.conf
+    fi
     service_file=/etc/systemd/system/antibot-origin-snapshot.service
     timer_file=/etc/systemd/system/antibot-origin-snapshot.timer
     install -d -m 0755 /etc/httpd/conf/extra
@@ -349,32 +372,46 @@ Listen 127.0.0.1:8099
 EOF
     chmod 0644 "$status_conf"
 
-    if ! grep -qF 'Include conf/extra/httpd-antibot-status.conf' "$httpd_conf"; then
-        include_had=0
-        include_backup="$TMPD/httpd.conf.bak"
-        cp -p "$httpd_conf" "$include_backup"
-        printf '\nInclude conf/extra/httpd-antibot-status.conf\n' >> "$httpd_conf"
-    else
+    # Da co o BAT KY mot trong hai cho thi khong ghi them.
+    if grep -qF "$include_line" "$httpd_conf" 2>/dev/null        || { [ -n "$include_conf" ] && [ -f "$include_conf" ]             && grep -qF "$include_line" "$include_conf" 2>/dev/null; }; then
         include_had=1
+    elif [ -n "$include_conf" ]; then
+        include_had=0
+        include_target="$include_conf"
+        include_backup="$TMPD/httpd-includes.conf.bak"
+        [ -f "$include_conf" ] && cp -p "$include_conf" "$include_backup"
+        printf '
+%s
+' "$include_line" >> "$include_conf"
+    else
+        # Khong co duong DA: bao va DUNG. Ghi vao `httpd.conf` la ghi vao file
+        # DA quan ly, va mot guard chet im lang te hon mot guard chua cai.
+        echo "    origin guard: khong thay httpd-includes.conf trong httpd.conf;"
+        echo "                  KHONG ghi vao httpd.conf (file DirectAdmin quan ly)."
+        echo "                  Them tay dong nay vao file include cua ban:"
+        echo "                    $include_line"
+        if [ "$status_had" -eq 1 ]; then cp -p "$status_backup" "$status_conf"
+        else rm -f "$status_conf"; fi
+        return 0
     fi
 
     if ! "$httpd_bin" -t >/dev/null 2>&1; then
         echo "    origin guard: httpd -t that bai, khoi phuc"
         if [ "$status_had" -eq 1 ]; then cp -p "$status_backup" "$status_conf"; else rm -f "$status_conf"; fi
-        if [ "$include_had" -eq 0 ] && [ -f "$include_backup" ]; then cp -p "$include_backup" "$httpd_conf"; fi
+        restore_include
         return 1
     fi
     if command -v systemctl >/dev/null 2>&1; then
         if ! systemctl reload httpd >/dev/null 2>&1 && ! "$httpd_bin" -k graceful >/dev/null 2>&1; then
             echo "    origin guard: reload httpd that bai, khoi phuc"
             if [ "$status_had" -eq 1 ]; then cp -p "$status_backup" "$status_conf"; else rm -f "$status_conf"; fi
-            if [ "$include_had" -eq 0 ] && [ -f "$include_backup" ]; then cp -p "$include_backup" "$httpd_conf"; fi
+            restore_include
             return 1
         fi
     elif ! "$httpd_bin" -k graceful >/dev/null 2>&1; then
         echo "    origin guard: graceful httpd that bai, khoi phuc"
         if [ "$status_had" -eq 1 ]; then cp -p "$status_backup" "$status_conf"; else rm -f "$status_conf"; fi
-        if [ "$include_had" -eq 0 ] && [ -f "$include_backup" ]; then cp -p "$include_backup" "$httpd_conf"; fi
+        restore_include
         return 1
     fi
 
@@ -414,9 +451,13 @@ EOF
     fi
 }
 
+# `origin_guard` la telemetry shadow va fail-open: khong co snapshot thi Lua tra
+# `nil` va khong chan ai. Nen no KHONG duoc quyen chan ca deploy — `httpd -t` co
+# the that bai vi mot `.conf` cua khach khong lien quan, va khi do mot ban va bao
+# mat cua antibot se khong deploy duoc. Canh bao roi di tiep.
 if ! install_origin_guard; then
-    echo "HUY: cai origin guard that bai; KHONG tiep tuc nginx reload."
-    exit 1
+    echo "    CANH BAO: cai origin guard that bai; guard o trang thai fail-open."
+    echo "              Deploy tiep tuc — origin telemetry se trong."
 fi
 
 # DAU BAN — PHAI ghi SAU rsync, vi buoc tren dung `--delete` va se xoa chinh

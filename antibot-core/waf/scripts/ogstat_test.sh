@@ -21,7 +21,8 @@ printf '%s\n' "$out" | grep -q '^DECISION=insufficient_samples_lt_30$'
 printf '%s\n' "$out" | grep -q '^OGSTAT_OK$'
 
 # Touch both sides of the 0.80 decision boundary with enough samples to reach
-# the promote/reject branches.  26/32 = 0.8125; 25/32 = 0.78125.
+# the promote/reject branches.  26/32 = 0.8125; 25/32 = 0.78125, which awk
+# printf "%.4f" renders as 0.7812 (round-half-to-even), not 0.7813.
 mkdir -p "$T/log2" "$T/log3"
 : > "$T/log2/antibot.log"
 for i in $(seq 1 26); do
@@ -42,7 +43,7 @@ for i in $(seq 26 32); do
     echo "ts=$((300+i)) domain=a ogwould=true sgdisp=origin_shadow ckn=true" >> "$T/log3/antibot.log"
 done
 out3=$(bash "$(dirname "$0")/ogstat.sh" "$T/log3" "$T/mark")
-printf '%s\n' "$out3" | grep -q '^ratio=0.7813 (25/32)$'
+printf '%s\n' "$out3" | grep -q '^ratio=0.7812 (25/32)$'
 printf '%s\n' "$out3" | grep -q '^DECISION=reject_shadow_ratio_below_0.80$'
 
 # The timestamp window is part of the contract, not an implementation detail.
