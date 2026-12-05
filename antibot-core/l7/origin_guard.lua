@@ -162,7 +162,14 @@ function _M.evaluate(ctx, inflight)
         or math.max(math.floor(tonumber(c.fallback_host_limit) or 20), 1)
     local count = tonumber(inflight) or 0
     local min_count = math.max(math.floor(tonumber(c.min_host_inflight) or limit), 1)
-    local would = p >= trigger and count >= math.max(limit, min_count)
+    -- In shadow we deliberately use a lower sampling floor.  The capacity
+    -- floor is for a future enforce decision; reusing it in shadow would make
+    -- an unknown FPM capacity (safe=-1 -> fallback 20) produce no candidates.
+    local shadow_min = math.max(
+        math.floor(tonumber(c.shadow_min_host_inflight) or 4), 1)
+    local threshold = c.mode == "enforce"
+        and math.max(limit, min_count) or shadow_min
+    local would = p >= trigger and count >= threshold
     if ctx then
         ctx.origin_guard_seen = true
         ctx.origin_guard_pressure = p
@@ -171,6 +178,7 @@ function _M.evaluate(ctx, inflight)
         ctx.origin_guard_fpm_active = s.fpm_active
         ctx.origin_guard_fpm_max = s.fpm_max
         ctx.origin_guard_limit = limit
+        ctx.origin_guard_threshold = threshold
         ctx.origin_guard_would = would
         ctx.origin_guard_origin = s.origin
     end

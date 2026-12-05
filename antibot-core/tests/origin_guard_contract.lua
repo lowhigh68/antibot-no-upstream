@@ -27,6 +27,7 @@ package.loaded["antibot.core.config"] = {
         enabled = true, mode = "shadow", stale_seconds = 30,
         pressure_ratio = 0.85, host_share = 0.20,
         fallback_host_limit = 20, min_host_inflight = 10,
+        shadow_min_host_inflight = 4,
     },
 }
 package.loaded["antibot.l7.origin_guard"] = nil
@@ -44,8 +45,16 @@ local ctx = {}
 local would = guard.evaluate(ctx, 10)
 ok(would, "saturated host candidate reported")
 eq(ctx.origin_guard_limit, 10, "host limit derived from safe capacity")
+eq(ctx.origin_guard_threshold, 4, "shadow uses sampling floor")
 eq(ctx.origin_guard_busy, 90, "busy telemetry copied")
 eq(guard.should_enforce(), false, "shadow does not enforce")
+
+package.loaded["antibot.core.config"].l7_origin_guard.mode = "enforce"
+local enforce_ctx = {}
+ok(guard.evaluate(enforce_ctx, 10), "enforce candidate reported")
+eq(enforce_ctx.origin_guard_threshold, 10,
+   "enforce keeps capacity floor")
+package.loaded["antibot.core.config"].l7_origin_guard.mode = "shadow"
 
 now = 200
 local stale_ctx = {}

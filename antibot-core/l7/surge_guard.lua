@@ -447,7 +447,14 @@ function _M.admit(ctx)
         return reject_host(ctx, effective, host, count, adaptive_limit,
             "l7_surge:origin_capacity", "origin_capacity")
     elseif origin_would then
-        ctx.surge_disposition = "keep_first_party"
+        -- Shadow is not a first-party exemption.  Keep the disposition honest
+        -- so offline measurements do not mistake a bot candidate for a kept
+        -- human request.
+        if first_party(ctx, effective) then
+            ctx.surge_disposition = "keep_first_party"
+        else
+            ctx.surge_disposition = "origin_shadow"
+        end
     end
     return true, false
 end

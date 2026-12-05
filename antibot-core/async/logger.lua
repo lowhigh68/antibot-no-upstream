@@ -1187,7 +1187,7 @@ function _M.run(ctx)
        or (ctx.origin_guard_seen and (ctx.surge_sampled
            or ctx.surge_transition or ctx.surge_degraded)) then
         origin_str = string.format(
-            " ogp=%s ogbusy=%s ogmax=%s ogfa=%s ogfm=%s oglim=%s ogwould=%s ogmode=%s ogorigin=%s",
+            " ogp=%s ogbusy=%s ogmax=%s ogfa=%s ogfm=%s oglim=%s ogthr=%s ogwould=%s ogmode=%s ogorigin=%s",
             ctx.origin_guard_pressure
                 and string.format("%.3f", ctx.origin_guard_pressure) or "-",
             tostring(ctx.origin_guard_busy or "-"),
@@ -1195,6 +1195,7 @@ function _M.run(ctx)
             tostring(ctx.origin_guard_fpm_active or "-"),
             tostring(ctx.origin_guard_fpm_max or "-"),
             tostring(ctx.origin_guard_limit or "-"),
+            tostring(ctx.origin_guard_threshold or "-"),
             tostring(ctx.origin_guard_would or false),
             tostring((require "antibot.core.config".l7_origin_guard or {}).mode
                 or "-"),

@@ -1295,6 +1295,9 @@ _M.l7_origin_guard = {
     host_share           = 0.20,
     fallback_host_limit  = 20,
     min_host_inflight    = 20,
+    -- Shadow-only sampling floor.  Do not use fallback_host_limit here:
+    -- without FPM capacity it would suppress all useful candidates.
+    shadow_min_host_inflight = 4,
 }
 
 -- Per-host backend circuit breaker.  Unlike admission (pre-set request
