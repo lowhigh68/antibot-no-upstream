@@ -49,7 +49,7 @@ if [ -z "$max" ] && [ -x "$HTTPD_BIN" ]; then
                 inside && $0 ~ /^[[:space:]]*MaxRequestWorkers[[:space:]]+/ {
                     print $2; exit
                 }
-                inside && $0 ~ /^[[:space:]]*<\\/IfModule>/ {inside=0}
+                inside && index($0, "</IfModule>") {inside=0}
             ' "$conf")
             [ -n "$max" ] && break
         done
