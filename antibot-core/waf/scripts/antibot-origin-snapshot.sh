@@ -101,10 +101,27 @@ if [ "$endpoint_valid" -eq 0 ]; then
     # capacity.  Output is tab-delimited; pool names are sanitized before the
     # snapshot is written, so a literal '|' cannot corrupt Lua's packing.
     pool_max_data=$(
-        find "$FPM_CONFIG_ROOT"/php* -type f \( -name 'php-fpm.conf' -o -path '*/php-fpm.d/*.conf' \) \
-            -print 2>/dev/null |
+        {
+            find "$FPM_CONFIG_ROOT"/php* -type f \( -name 'php-fpm.conf' -o -path '*/php-fpm.d/*.conf' \) \
+                -print 2>/dev/null
+            # DirectAdmin stores per-user pool definitions outside the PHP
+            # tree: data/users/<user>/php/php-fpm<version>.conf.
+            if [ -d "$DA_DATA_ROOT" ]; then
+                find "$DA_DATA_ROOT" -type f \
+                    -path '*/php/php-fpm[0-9]*.conf' -print 2>/dev/null
+            fi
+        } | sort -u |
         while IFS= read -r conf; do
-            owner=${conf%%/etc/php-fpm*}
+            case "$conf" in
+                */users/*/php/php-fpm[0-9]*.conf)
+                    version=${conf##*/php-fpm}
+                    version=${version%.conf}
+                    owner="/usr/local/php${version}"
+                    ;;
+                *)
+                    owner=${conf%%/etc/php-fpm*}
+                    ;;
+            esac
             awk -v owner="$owner" '
                 /^[[:space:]]*\[/ {
                     pool=$0; sub(/^[[:space:]]*\[/,"",pool); sub(/\][[:space:]]*$/,"",pool)
@@ -145,8 +162,10 @@ if [ "$endpoint_valid" -eq 0 ]; then
                 if (master[cur] != "") { o=master[cur]; break }
                 cur=parent[cur]
             }
-            if (o=="") o="-"
-            print o "\t" pool[pid] "\t1"
+            # A command line containing `php-fpm: pool` is not sufficient:
+            # require an actual master ancestor, otherwise grep/awk probes
+            # can inflate fpm_unknown_active and force a false partial state.
+            if (o != "") print o "\t" pool[pid] "\t1"
         }
     }' )
 
@@ -271,6 +290,40 @@ if [ -d "$DA_DATA_ROOT" ]; then
                 print root "\t" u[root] "\t" (conflict[root] ? "ambiguous" : p[root])
         }'
     )
+fi
+
+# A partial snapshot is safe (Lua will not use it for enforcement), but it
+# must not remain silent: otherwise an empty join can look like a healthy quiet
+# fleet.  Warn only after three consecutive bad cycles and rate-limit the log.
+map_count=$(printf '%s\n' "$map_data" | awk 'NF >= 2 {n++} END {print n+0}')
+pool_count=$(printf '%s\n' "$pool_records" | awk -F '\t' 'NF >= 4 {n++} END {print n+0}')
+health_bad=0
+[ "$fpm_state" = partial ] && health_bad=1
+[ "$map_count" -gt 0 ] && [ "$pool_count" -eq 0 ] && health_bad=1
+health_state="${OUT}.health"
+health_warn="${OUT}.health.warn"
+health_count=0
+if [ -r "$health_state" ]; then
+    health_count=$(cat "$health_state" 2>/dev/null || printf '0')
+fi
+case "$health_count" in (''|*[!0-9]*) health_count=0;; esac
+if [ "$health_bad" -eq 1 ]; then
+    health_count=$((health_count + 1))
+else
+    health_count=0
+    rm -f -- "$health_warn"
+fi
+printf '%s\n' "$health_count" >"$health_state" 2>/dev/null || true
+if [ "$health_bad" -eq 1 ] && [ "$health_count" -ge 3 ]; then
+    now=$(date +%s)
+    last_warn=0
+    [ -r "$health_warn" ] && last_warn=$(cat "$health_warn" 2>/dev/null || printf '0')
+    case "$last_warn" in (''|*[!0-9]*) last_warn=0;; esac
+    if [ $((now - last_warn)) -ge 60 ]; then
+        printf 'WARN snapshot incomplete fpm_state=%s unknown_active=%s unknown_pools=%s maps=%s pools=%s\n' \
+            "$fpm_state" "$fpm_unknown_active" "$fpm_unknown_pools" "$map_count" "$pool_count" >>"$LOG" 2>/dev/null || true
+        printf '%s\n' "$now" >"$health_warn" 2>/dev/null || true
+    fi
 fi
 
 # There is deliberately no machine-wide safe_capacity anymore.  Apache's
