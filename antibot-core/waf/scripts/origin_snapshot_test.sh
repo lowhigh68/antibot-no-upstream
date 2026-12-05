@@ -1,6 +1,23 @@
 #!/bin/bash
 set -eu
-T=$(mktemp -d "${TMPDIR:-/tmp}/origin-snapshot-test.XXXXXX")
+if [ -n "${ORIGIN_SNAPSHOT_TEST_TMPDIR:-}" ]; then
+    TEST_TMP_BASE=$ORIGIN_SNAPSHOT_TEST_TMPDIR
+else
+    TEST_TMP_BASE=${TMPDIR:-/tmp}
+    # Use the normal temporary directory when executable.  On hosts where it
+    # is mounted noexec, keep fixtures beside this script (the deployed tree
+    # is executable) instead of making deploy fail before syncing code.
+    TEST_TMP_PROBE="$TEST_TMP_BASE/.origin-snapshot-exec-probe.$$"
+    if ! printf '#!/bin/sh\nexit 0\n' > "$TEST_TMP_PROBE" \
+        || ! chmod 0700 "$TEST_TMP_PROBE" \
+        || ! "$TEST_TMP_PROBE" >/dev/null 2>&1; then
+        TEST_TMP_BASE=$(dirname "$0")
+    fi
+    rm -f -- "$TEST_TMP_PROBE"
+fi
+mkdir -p -- "$TEST_TMP_BASE"
+TEST_TMP_BASE=$(cd -- "$TEST_TMP_BASE" && pwd)
+T=$(mktemp -d "$TEST_TMP_BASE/.origin-snapshot-test.XXXXXX")
 trap 'rm -rf -- "$T"' EXIT
 mkdir -p "$T/php81/etc/php-fpm.d" "$T/php83/etc/php-fpm.d" "$T/bin" "$T/log" \
     "$T/da/users/napthung" \
