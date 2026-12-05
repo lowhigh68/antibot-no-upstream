@@ -1187,13 +1187,18 @@ function _M.run(ctx)
        or (ctx.origin_guard_seen and (ctx.surge_sampled
            or ctx.surge_transition or ctx.surge_degraded)) then
         origin_str = string.format(
-            " ogp=%s ogbusy=%s ogmax=%s ogfa=%s ogfm=%s oglim=%s ogthr=%s ogwould=%s ogmode=%s ogorigin=%s",
+            " ogp=%s ogbusy=%s ogmax=%s ogfa=%s ogfm=%s ogfp=%s ogfpc=%s ogfpu=%s ogfpx=%s ogfs=%s oglim=%s ogthr=%s ogwould=%s ogmode=%s ogorigin=%s",
             ctx.origin_guard_pressure
                 and string.format("%.3f", ctx.origin_guard_pressure) or "-",
             tostring(ctx.origin_guard_busy or "-"),
             tostring(ctx.origin_guard_max or "-"),
             tostring(ctx.origin_guard_fpm_active or "-"),
             tostring(ctx.origin_guard_fpm_max or "-"),
+            tostring(ctx.origin_guard_fpm_pool or "-"),
+            tostring(ctx.origin_guard_fpm_pools or "-"),
+            tostring(ctx.origin_guard_fpm_unknown_active or "-"),
+            tostring(ctx.origin_guard_fpm_unknown_pools or "-"),
+            tostring(ctx.origin_guard_fpm_state or "-"),
             tostring(ctx.origin_guard_limit or "-"),
             tostring(ctx.origin_guard_threshold or "-"),
             tostring(ctx.origin_guard_would or false),

@@ -1130,10 +1130,12 @@ _M.dynamic_guard = {
         budget             = 360.0,
     },
     -- Resource-level completed work for distributed, low-rate expensive
-    -- queries.  This is deliberately separate from `completed_work_budget`:
+    -- routes. This is deliberately separate from `completed_work_budget`:
     -- the pressure cohort may mix crawler and browser traffic, while this key
-    -- is only the bounded resource/query shape under one docroot.  It starts
-    -- shadow-only; promotion requires a measured, non-mixed resource.
+    -- is only the bounded resource shape under one docroot. Include queryless
+    -- routes: a slow export/report must not disappear merely because it has
+    -- no query string. It starts shadow-only; promotion requires a measured,
+    -- non-mixed resource and a separate route-level inflight policy.
     resource_work_budget = {
         mode                 = "shadow",
         status               = 429,
@@ -1145,7 +1147,7 @@ _M.dynamic_guard = {
         min_buckets          = 3,
         min_untrusted_share  = 0.80,
         budget               = 360.0, -- provisional; shadow telemetry only
-        query_only           = true,
+        query_only           = false,
     },
     -- Protocol invariant, not a content signature: one request-target path
     -- must not contain a second absolute HTTP target serialized after a list
@@ -1287,7 +1289,7 @@ _M.l7_surge_guard = {
 -- have been measured.  Missing/stale snapshots fail open and never shed.
 _M.l7_origin_guard = {
     enabled             = true,
-    mode                = "shadow", -- shadow | enforce | off
+    mode                = "shadow", -- diagnostic only; never enforce
     snapshot_path       = "/run/antibot/httpd-guard.status",
     refresh_seconds     = 5,
     stale_seconds       = 30,

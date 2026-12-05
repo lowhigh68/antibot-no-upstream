@@ -39,15 +39,27 @@ local function number(v)
 end
 
 local function parse(raw)
-    if type(raw) ~= "string" or #raw > 4096 then
+    -- The file contains one mapping line per DirectAdmin docroot. It is read
+    -- only by the worker timer, never on the request path.
+    if type(raw) ~= "string" or #raw > 4 * 1024 * 1024 then
         return nil, "snapshot is empty or too large"
     end
-    local out = {}
-    -- Accept one-line snapshots (the collector's format) and newline-separated
-    -- key/value files.  Values stop at whitespace so an extra field cannot
-    -- consume the next metric.
-    for k, v in raw:gmatch("([%w_]+)=([^%s\r\n]+)") do
-        out[k] = v
+    local out = { pools = {}, maps = {} }
+    -- The collector writes one header followed by pool and docroot-map lines.
+    -- Parse each line independently so repeated pool fields do not overwrite
+    -- one another. Only the scoped v2 records are accepted by request code.
+    for line in raw:gmatch("[^\r\n]+") do
+        local fields = {}
+        for k, v in line:gmatch("([%w_]+)=([^%s\r\n]+)") do
+            fields[k] = v
+        end
+        if fields.pool_id and fields.pool_name then
+            out.pools[#out.pools + 1] = fields
+        elseif fields.map_docroot and fields.map_user then
+            out.maps[#out.maps + 1] = fields
+        else
+            for k, v in pairs(fields) do out[k] = v end
+        end
     end
 
     local ts = number(out.ts)
@@ -66,9 +78,30 @@ local function parse(raw)
     out.max = max
     out.fpm_active = fpm_active
     out.fpm_max = fpm_max
+    out.fpm_pool = tostring(out.fpm_pool or "-")
+    out.fpm_pools = number(out.fpm_pools) or 0
+    out.fpm_unknown_active = number(out.fpm_unknown_active) or 0
+    out.fpm_unknown_pools = number(out.fpm_unknown_pools) or 0
+    out.fpm_state = tostring(out.fpm_state or "unknown")
     out.safe_capacity = number(out.safe_capacity)
     out.origin = tostring(out.origin or "unknown")
+    for _, p in ipairs(out.pools) do
+        p.pool_name = tostring(p.pool_name or "")
+        p.pool_root = tostring(p.pool_root or p.pool_owner or "")
+    end
+    for _, m in ipairs(out.maps) do
+        m.map_docroot = tostring(m.map_docroot or "")
+        m.map_user = tostring(m.map_user or "")
+        m.map_php_root = tostring(m.map_php_root or "-")
+    end
     return out
+end
+
+local function docroot_key(root)
+    root = tostring(root or "")
+    if root == "" then return nil end
+    if ngx.md5 then return ngx.md5(root) end
+    return root:gsub("[^%w_.-]", "_")
 end
 
 local function refresh()
@@ -89,36 +122,67 @@ local function refresh()
     local d = dict()
     if not d then return false, "antibot_cache unavailable" end
     local ttl = math.max(math.floor(tonumber(c.stale_seconds) or 30) * 2, 10)
-    -- One shared-dict value keeps the hot path to one get(), rather than one
-    -- get per metric.  The collector's file is still the source of truth.
-    local safe_origin = snap.origin:gsub("[|%s]", "_")
-    local packed = table.concat({
-        tostring(snap.ts), tostring(snap.busy), tostring(snap.max),
-        tostring(snap.fpm_active or -1), tostring(snap.fpm_max or -1),
-        tostring(snap.safe_capacity or -1), safe_origin
-    }, "|")
-    local ok, set_err = d:set("og:snapshot", packed, ttl)
-    if not ok then
-        log_error("shared-dict write failed: " .. tostring(set_err))
-        return false, set_err
+    local count = 0
+    for _, m in ipairs(snap.maps) do
+        local root, user = tostring(m.map_docroot or ""), tostring(m.map_user or "")
+        local map_php_root = tostring(m.map_php_root or "-")
+        local chosen
+        for _, p in ipairs(snap.pools) do
+            local same_user = tostring(p.pool_name or "") == user
+            local same_root = map_php_root == "-"
+                or tostring(p.pool_root or p.pool_owner or "") == map_php_root
+            if same_user and same_root then
+                if chosen then chosen = false; break end
+                chosen = p
+            end
+        end
+        -- A missing or ambiguous DA join is deliberately omitted. It is safer
+        -- to lose one telemetry sample than to assign another user's pool.
+        if chosen and chosen ~= false then
+            local key = docroot_key(root)
+            local safe_pool = tostring(chosen.pool_id or "-"):gsub("[|%s]", "_")
+            local packed = table.concat({
+                "v2", tostring(snap.ts), tostring(snap.busy), tostring(snap.max),
+                tostring(chosen.pool_active or -1), tostring(chosen.pool_max or -1),
+                tostring(chosen.pool_safe or -1), safe_pool,
+                tostring(chosen.pool_state or "unknown"), tostring(snap.fpm_pools or 0),
+                tostring(snap.fpm_unknown_active or 0),
+                tostring(snap.fpm_unknown_pools or 0)
+            }, "|")
+            local ok, set_err = d:set("og:scope:" .. key, packed, ttl)
+            if not ok then
+                log_error("shared-dict write failed: " .. tostring(set_err))
+                return false, set_err
+            end
+            count = count + 1
+        end
     end
-    return true
+    return true, count
 end
 
 local function snapshot()
     local d = dict()
     if not d then return nil end
-    local packed = d:get("og:snapshot")
+    local root = ngx.var and ngx.var.document_root or ""
+    if not root or root == "" then return nil end
+    local key = docroot_key(root)
+    if not key then return nil end
+    local packed = d:get("og:scope:" .. key)
     local ts_raw, busy_raw, max_raw, fa_raw, fm_raw, safe_raw, origin
+    local fpm_pool, fpm_pools_raw, fpm_unknown_active_raw
+    local fpm_unknown_pools_raw, fpm_state
     if packed then
         local fields = {}
         for field in tostring(packed):gmatch("[^|]+") do
             fields[#fields + 1] = field
         end
-        if #fields == 7 then
-            ts_raw, busy_raw, max_raw = fields[1], fields[2], fields[3]
-            fa_raw, fm_raw, safe_raw = fields[4], fields[5], fields[6]
-            origin = fields[7]
+        if fields[1] == "v2" and #fields >= 12 then
+            ts_raw, busy_raw, max_raw = fields[2], fields[3], fields[4]
+            fa_raw, fm_raw, safe_raw = fields[5], fields[6], fields[7]
+            fpm_pool, fpm_state = fields[8], fields[9]
+            fpm_pools_raw, fpm_unknown_active_raw = fields[10], fields[11]
+            fpm_unknown_pools_raw = fields[12]
+            origin = "apache-main"
         end
     end
     local ts = number(ts_raw)
@@ -135,15 +199,20 @@ local function snapshot()
         fpm_max = number(fm_raw) and (number(fm_raw) >= 0 and number(fm_raw) or nil),
         safe_capacity = number(safe_raw) and (number(safe_raw) >= 0 and number(safe_raw) or nil),
         origin = origin or "unknown",
+        fpm_pool = fpm_pool or "-",
+        fpm_pools = number(fpm_pools_raw) or 0,
+        fpm_unknown_active = number(fpm_unknown_active_raw) or 0,
+        fpm_unknown_pools = number(fpm_unknown_pools_raw) or 0,
+        fpm_state = fpm_state or "unknown",
     }
 end
 
 local function pressure(s)
-    local p = s.busy / s.max
-    if s.fpm_active and s.fpm_max and s.fpm_max > 0 then
-        p = math.max(p, s.fpm_active / s.fpm_max)
-    end
-    return p
+    -- Apache BusyWorkers is machine-global and therefore cannot be used for a
+    -- per-host decision on DirectAdmin. Only the mapped host's FPM pool is a
+    -- valid pressure signal; missing/ambiguous mapping fails open.
+    if not s.fpm_active or not s.fpm_max or s.fpm_max <= 0 then return nil end
+    return s.fpm_active / s.fpm_max
 end
 
 -- Returns a telemetry decision.  It is intentionally independent of first
@@ -155,6 +224,7 @@ function _M.evaluate(ctx, inflight)
     local s = snapshot()
     if not s then return false end
     local p = pressure(s)
+    if not p then return false end
     local trigger = tonumber(c.pressure_ratio) or 0.85
     local safe = s.safe_capacity
     local limit = safe and safe > 0
@@ -177,6 +247,11 @@ function _M.evaluate(ctx, inflight)
         ctx.origin_guard_max = s.max
         ctx.origin_guard_fpm_active = s.fpm_active
         ctx.origin_guard_fpm_max = s.fpm_max
+        ctx.origin_guard_fpm_pool = s.fpm_pool
+        ctx.origin_guard_fpm_pools = s.fpm_pools
+        ctx.origin_guard_fpm_unknown_active = s.fpm_unknown_active
+        ctx.origin_guard_fpm_unknown_pools = s.fpm_unknown_pools
+        ctx.origin_guard_fpm_state = s.fpm_state
         ctx.origin_guard_limit = limit
         ctx.origin_guard_threshold = threshold
         ctx.origin_guard_would = would
@@ -186,8 +261,11 @@ function _M.evaluate(ctx, inflight)
 end
 
 function _M.should_enforce()
-    local c = conf()
-    return c.enabled and c.mode == "enforce"
+    -- DirectAdmin isolates tenants in separate PHP-FPM pools.  This module's
+    -- snapshot is diagnostic and must never become a cross-tenant 503 gate;
+    -- route-level resource/inflight policy is the only future enforcement
+    -- path. Keep the accessor for compatibility, but make the invariant hard.
+    return false
 end
 
 function _M.start()

@@ -2,7 +2,15 @@
 set -eu
 T=$(mktemp -d "${TMPDIR:-/tmp}/origin-snapshot-test.XXXXXX")
 trap 'rm -rf -- "$T"' EXIT
-mkdir -p "$T/php81/etc/php-fpm.d" "$T/bin" "$T/log"
+mkdir -p "$T/php81/etc/php-fpm.d" "$T/php83/etc/php-fpm.d" "$T/bin" "$T/log" \
+    "$T/da/users/napthung" \
+    "$T/home/napthung/domains/site.test/public_html"
+
+cat > "$T/da/users/napthung/httpd.conf" <<EOF
+DocumentRoot "$T/home/napthung/domains/site.test/public_html"
+    SetHandler "proxy:unix:/usr/local/php81/sockets/webapps.sock|fcgi://localhost"
+EOF
+
 cat > "$T/php81/etc/php-fpm.d/pools.conf" <<'EOF'
 [napthung]
 pm = dynamic
@@ -11,30 +19,96 @@ pm.max_children = 4
 [other]
 pm = dynamic
 pm.max_children = 20
+
+[foo|bar]
+pm = dynamic
+pm.max_children = 7
+EOF
+cat > "$T/php83/etc/php-fpm.d/pools.conf" <<'EOF'
+[napthung]
+pm = dynamic
+pm.max_children = 30
 EOF
 cat > "$T/bin/httpd" <<'EOF'
 #!/bin/sh
-if [ "${1:-}" = "-M" ]; then
-    echo 'mpm_event_module (shared)'
-fi
-EOF
-cat > "$T/bin/ps" <<'EOF'
-#!/bin/sh
-printf '%s\n' 'php-fpm: pool napthung' 'php-fpm: pool napthung' 'php-fpm: pool other'
+if [ "${1:-}" = "-M" ]; then echo 'mpm_event_module (shared)'; fi
 EOF
 cat > "$T/bin/curl" <<'EOF'
 #!/bin/sh
 printf '%s\n' 'BusyWorkers: 5' 'IdleWorkers: 95'
 EOF
-chmod 0755 "$T/bin/httpd" "$T/bin/ps" "$T/bin/curl"
-ANTIBOT_ORIGIN_SNAPSHOT="$T/out" ANTIBOT_ORIGIN_LOG="$T/log/guard.log" \
-ANTIBOT_HTTPD_STATUS_URL=http://fake \
-ANTIBOT_HTTPD_BIN="$T/bin/httpd" ANTIBOT_FPM_CONFIG_ROOT="$T" \
-ANTIBOT_PS_BIN="$T/bin/ps" ANTIBOT_HTTPD_MAX_WORKERS=100 PATH="$T/bin:$PATH" \
-bash "$(dirname "$0")/antibot-origin-snapshot.sh"
+chmod 0755 "$T/bin/httpd" "$T/bin/curl"
+
+run_snapshot() {
+    rm -f "$T/out"
+    ANTIBOT_ORIGIN_SNAPSHOT="$T/out" ANTIBOT_ORIGIN_LOG="$T/log/guard.log" \
+    ANTIBOT_HTTPD_STATUS_URL=http://fake ANTIBOT_HTTPD_BIN="$T/bin/httpd" \
+    ANTIBOT_FPM_CONFIG_ROOT="$T" ANTIBOT_PS_BIN="$T/bin/ps" \
+    ANTIBOT_DA_HOME_ROOT="$T/home" \
+    ANTIBOT_DA_DATA_ROOT="$T/da/users" \
+    ANTIBOT_HTTPD_MAX_WORKERS=100 ANTIBOT_CAPACITY_PERCENT=70 \
+    PATH="$T/bin:$PATH" bash "$(dirname "$0")/antibot-origin-snapshot.sh"
+}
+
+# Same pool name under two PHP roots is two capacities, not one aggregate.
+cat > "$T/bin/ps" <<EOF
+#!/bin/sh
+cat <<'PS'
+100 1 php-fpm: master process ($T/php81/etc/php-fpm.conf)
+200 1 php-fpm: master process ($T/php83/etc/php-fpm.conf)
+101 100 php-fpm: pool napthung
+102 100 php-fpm: pool napthung
+201 200 php-fpm: pool napthung
+PS
+EOF
+chmod 0755 "$T/bin/ps"
+run_snapshot
 grep -q 'fpm_active=2' "$T/out"
 grep -q 'fpm_max=4' "$T/out"
-grep -q 'fpm_pool=napthung' "$T/out"
-grep -q 'fpm_pools=2' "$T/out"
-grep -q 'safe_capacity=2' "$T/out"
-echo 'origin_snapshot_test: 5 pass, 0 fail'
+grep -q 'fpm_pool=.*php81.*:napthung' "$T/out"
+grep -q 'fpm_pools=4' "$T/out"
+grep -q 'fpm_state=pool' "$T/out"
+grep -q 'safe_capacity=-1' "$T/out"
+grep -q 'pool_name=napthung.*pool_active=2.*pool_max=4.*pool_safe=2' "$T/out"
+grep -q 'map_docroot=.*home/napthung/domains/site.test/public_html map_user=napthung' "$T/out"
+grep -q 'map_docroot=.*home/napthung/domains/site.test/public_html map_user=napthung map_php_root=.*usr_local_php81' "$T/out"
+
+# A live pool absent from configuration is unknown, never active=0.
+cat > "$T/bin/ps" <<EOF
+#!/bin/sh
+cat <<'PS'
+300 1 php-fpm: master process ($T/php81/etc/php-fpm.conf)
+301 300 php-fpm: pool ghost
+PS
+EOF
+chmod 0755 "$T/bin/ps"
+run_snapshot
+grep -q 'fpm_active=-1' "$T/out"
+grep -q 'fpm_max=-1' "$T/out"
+grep -q 'fpm_state=partial' "$T/out"
+grep -q 'fpm_unknown_active=1' "$T/out"
+
+# A failed process listing is a measurement error, not zero activity.
+cat > "$T/bin/ps" <<EOF
+#!/bin/sh
+exit 1
+EOF
+chmod 0755 "$T/bin/ps"
+run_snapshot
+grep -q 'fpm_active=-1' "$T/out"
+grep -q 'fpm_state=ps_error' "$T/out"
+
+# A delimiter in a pool name cannot corrupt the one-line snapshot.
+cat > "$T/bin/ps" <<EOF
+#!/bin/sh
+cat <<'PS'
+400 1 php-fpm: master process ($T/php81/etc/php-fpm.conf)
+401 400 php-fpm: pool foo|bar
+PS
+EOF
+chmod 0755 "$T/bin/ps"
+run_snapshot
+! grep -q 'fpm_pool=.*|' "$T/out"
+grep -q 'fpm_state=pool' "$T/out"
+
+echo 'origin_snapshot_test: 14 pass, 0 fail'

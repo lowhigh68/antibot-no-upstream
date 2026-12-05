@@ -35,25 +35,43 @@ local guard = assert(loadfile((os.getenv("ANTIBOT_SRC") or "./antibot-core/")
     .. "l7/origin_guard.lua"))()
 
 local parsed = assert(guard.parse(
-    "ts=100 busy=90 max=100 fpm_active=8 fpm_max=10 safe_capacity=50 origin=apache-main\n"))
+    "ts=100 busy=90 max=100 fpm_active=8 fpm_max=10 fpm_pool=/usr_local_php81:napthung fpm_pools=2 fpm_unknown_active=0 fpm_unknown_pools=0 fpm_state=pool safe_capacity=50 origin=apache-main\n"))
 eq(parsed.busy, 90, "valid snapshot parsed")
 eq(parsed.origin, "apache-main", "origin preserved")
+eq(parsed.fpm_pool, "/usr_local_php81:napthung", "fpm pool preserved")
+eq(parsed.fpm_pools, 2, "fpm pool count preserved")
 ok(not guard.parse("ts=100 busy=101 max=100"), "busy above max rejected")
 
-values["og:snapshot"] = "100|90|100|8|10|50|apache-main"
+ngx.var = { document_root = "/home/u/domains/a/public_html" }
+ngx.md5 = function() return "scopehash" end
+values["og:scope:scopehash"] =
+    "v2|100|90|100|9|10|7|/usr_local_php81:napthung|pool|2|0|0"
 local ctx = {}
 local would = guard.evaluate(ctx, 10)
 ok(would, "saturated host candidate reported")
-eq(ctx.origin_guard_limit, 10, "host limit derived from safe capacity")
+eq(ctx.origin_guard_limit, 1, "host limit derived from mapped pool capacity")
 eq(ctx.origin_guard_threshold, 4, "shadow uses sampling floor")
 eq(ctx.origin_guard_busy, 90, "busy telemetry copied")
+eq(ctx.origin_guard_fpm_pool, "/usr_local_php81:napthung", "fpm pool copied")
+eq(ctx.origin_guard_fpm_pools, 2, "fpm pool count copied")
+eq(ctx.origin_guard_fpm_state, "pool", "fpm state copied")
 eq(guard.should_enforce(), false, "shadow does not enforce")
+
+-- A request with a docroot reads only its mapped pool snapshot. It must not
+-- fall back to the machine-wide worst pool.
+values["og:scope:scopehash"] =
+    "v2|100|90|100|9|10|7|php81:u|pool|1|0|0"
+local scoped_ctx = {}
+ok(guard.evaluate(scoped_ctx, 4), "mapped pool candidate reported")
+eq(scoped_ctx.origin_guard_fpm_pool, "php81:u", "mapped pool selected")
 
 package.loaded["antibot.core.config"].l7_origin_guard.mode = "enforce"
 local enforce_ctx = {}
 ok(guard.evaluate(enforce_ctx, 10), "enforce candidate reported")
 eq(enforce_ctx.origin_guard_threshold, 10,
    "enforce keeps capacity floor")
+eq(guard.should_enforce(), false,
+   "origin capacity is permanently telemetry-only")
 package.loaded["antibot.core.config"].l7_origin_guard.mode = "shadow"
 
 now = 200

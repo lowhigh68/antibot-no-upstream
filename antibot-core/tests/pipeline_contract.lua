@@ -706,8 +706,8 @@ do
        "resource work dung bucket thô 60 giay")
     eq((dg.resource_work_budget or {}).window_buckets, 10,
        "resource work cua so 10 bucket")
-    eq((dg.resource_work_budget or {}).query_only, true,
-       "resource work chi gom query-bearing resource")
+    eq((dg.resource_work_budget or {}).query_only, false,
+       "resource work gom ca route khong co query")
     eq((dg.resource_work_budget or {}).min_untrusted_share, 0.80,
        "resource work doi ti le untrusted cao truoc khi promote")
     local gbc = real.rate.good_bot_claimed_rate or {}

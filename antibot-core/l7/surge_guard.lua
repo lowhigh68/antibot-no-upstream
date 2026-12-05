@@ -435,18 +435,7 @@ function _M.admit(ctx)
         end
     end
 
-    if origin_would and origin_guard.should_enforce()
-       and not first_party(ctx, effective) then
-        local adaptive_limit = tonumber(ctx.origin_guard_limit) or limit
-        local rolled, roll_err = decrement(dict, request_slot_key, ttl)
-        if rolled == nil then
-            ctx.surge_degraded = true
-            log_dict_error("origin_reject_rollback", roll_err)
-            return true, false
-        end
-        return reject_host(ctx, effective, host, count, adaptive_limit,
-            "l7_surge:origin_capacity", "origin_capacity")
-    elseif origin_would then
+    if origin_would then
         -- Shadow is not a first-party exemption.  Keep the disposition honest
         -- so offline measurements do not mistake a bot candidate for a kept
         -- human request.

@@ -12,6 +12,8 @@ TMP="${OUT}.tmp.$$"
 HTTPD_BIN=${ANTIBOT_HTTPD_BIN:-}
 FPM_CONFIG_ROOT=${ANTIBOT_FPM_CONFIG_ROOT:-/usr/local}
 PS_BIN=${ANTIBOT_PS_BIN:-$(command -v ps 2>/dev/null || true)}
+DA_HOME_ROOT=${ANTIBOT_DA_HOME_ROOT:-/home}
+DA_DATA_ROOT=${ANTIBOT_DA_DATA_ROOT:-/usr/local/directadmin/data/users}
 
 # systemd has a deliberately small PATH on some DirectAdmin/AlmaLinux hosts;
 # do not depend on `command -v httpd` there.
@@ -62,107 +64,248 @@ case "$busy" in (''|*[!0-9]*) exit 0;; esac
 case "$max" in (''|*[!0-9]*|0) exit 0;; esac
 [ "$busy" -le "$max" ] || exit 0
 
-# Optional FPM status endpoint.  It is a supplementary source when configured;
-# automatic per-pool discovery below remains the default for DirectAdmin hosts.
+# Optional FPM status endpoint.  A valid endpoint is authoritative.  If it is
+# configured but incomplete, fall back to per-pool discovery; never turn an
+# incomplete measurement into zero capacity.
 fpm_active=-1
 fpm_max=-1
 fpm_pool=-
 fpm_pools=0
+fpm_unknown_active=0
+fpm_unknown_pools=0
+fpm_state=unavailable
+pool_records=
+
+endpoint_valid=0
 if [ -n "${ANTIBOT_FPM_STATUS_URL:-}" ]; then
     fpm_raw=$(curl -fsS --max-time 1 --connect-timeout 1 \
         "$ANTIBOT_FPM_STATUS_URL" 2>/dev/null || true)
-    fpm_active=$(printf '%s\n' "$fpm_raw" |
+    endpoint_active=$(printf '%s\n' "$fpm_raw" |
         awk -F: '$1=="active processes"{gsub(/[[:space:]]/,"",$2);print $2;exit}')
-    case "$fpm_active" in (''|*[!0-9]*) fpm_active=-1;; esac
-    # FPM status does not expose max_children consistently.  Use an explicit
-    # env value; never confuse "max children reached" (a cumulative counter)
-    # with the actual pool capacity.
-    fpm_max=${ANTIBOT_FPM_MAX_CHILDREN:--1}
-    case "$fpm_max" in (''|*[!0-9]*) fpm_max=-1;; esac
-fi
-
-# DirectAdmin commonly runs many PHP-FPM masters/pools without exposing a
-# status endpoint.  Discover every configured pm.max_children and count live
-# `php-fpm: pool NAME` workers.  The worst active/max ratio is used as the FPM
-# pressure signal; this avoids an idle pool hiding a saturated pool.
-pool_max_data=$(
-    find "$FPM_CONFIG_ROOT"/php* -type f \( -name 'php-fpm.conf' -o -path '*/php-fpm.d/*.conf' \) \
-        -print 2>/dev/null |
-    while IFS= read -r conf; do
-        awk '
-            /^[[:space:]]*\[/ {
-                pool=$0
-                sub(/^[[:space:]]*\[/,"",pool)
-                sub(/\][[:space:]]*$/,"",pool)
-                if (pool=="global") pool=""
-            }
-            pool != "" && /^[[:space:]]*pm[.]max_children[[:space:]]*=/ {
-                v=$0
-                sub(/^[^=]*=[[:space:]]*/,"",v)
-                sub(/[[:space:]].*$/,"",v)
-                if (v ~ /^[0-9]+$/ && v > 0) print pool "\t" v
-            }
-        ' "$conf"
-    done
-)
-pool_active_data=$("$PS_BIN" -eo args= 2>/dev/null | awk '
-    /php-fpm:[[:space:]]+pool[[:space:]]+/ {
-        p=$0
-        sub(/^.*php-fpm:[[:space:]]+pool[[:space:]]+/,"",p)
-        sub(/[[:space:]]+$/,"",p)
-        if (p != "") active[p]++
-    }
-    END { for (p in active) print p "\t" active[p] }
-')
-
-if [ -n "$pool_max_data" ]; then
-    pool_best=$(awk -F '\t' '
-        FNR==NR { max[$1]+=$2; next }
-        NF>=2 { active[$1]+=$2 }
-        END {
-            n=0; best=-1; bp="-"; ba=-1; bm=-1
-            for (p in max) {
-                n++
-                a=active[p]+0; m=max[p]+0
-                if (m>0 && a/m > best) { best=a/m; bp=p; ba=a; bm=m }
-            }
-            if (n>0 && bm>0) printf "%s|%d|%d|%d\n",bp,ba,bm,n
-        }
-    ' <(printf '%s\n' "$pool_max_data") <(printf '%s\n' "$pool_active_data"))
-    if [ -n "$pool_best" ]; then
-        IFS='|' read -r pool_name pool_a pool_m pool_n <<EOF
-$pool_best
-EOF
-        # Prefer the discovered per-pool ratio over an aggregate endpoint when
-        # it is higher; otherwise retain the explicit endpoint measurement.
-        if [ "$fpm_max" -le 0 ] || awk -v a="$pool_a" -v m="$pool_m" \
-            -v ea="$fpm_active" -v em="$fpm_max" 'BEGIN { exit !(em<=0 || a/m > ea/em) }'; then
-            fpm_active=$pool_a
-            fpm_max=$pool_m
-            fpm_pool=$pool_name
-        fi
-        fpm_pools=$pool_n
+    endpoint_max=${ANTIBOT_FPM_MAX_CHILDREN:--1}
+    case "$endpoint_active" in (''|*[!0-9]*) endpoint_active=-1;; esac
+    case "$endpoint_max" in (''|*[!0-9]*) endpoint_max=-1;; esac
+    if [ "$endpoint_active" -ge 0 ] && [ "$endpoint_max" -gt 0 ] \
+       && [ "$endpoint_active" -le "$endpoint_max" ]; then
+        fpm_active=$endpoint_active; fpm_max=$endpoint_max
+        fpm_pool=endpoint; fpm_state=endpoint
+        endpoint_valid=1
     fi
 fi
 
-# Apache MaxRequestWorkers is not the PHP/application capacity.  The selected
-# FPM pool capacity is used when discovered; otherwise safe_capacity stays -1
-# and Lua uses its conservative fallback_host_limit.
-safe=-1
-if [ "$max" -gt 0 ] && [ "$fpm_max" -gt 0 ]; then
-    httpd_safe=$((max * 70 / 100))
-    fpm_safe=$((fpm_max * 70 / 100))
-    safe=$httpd_safe
-    [ "$fpm_safe" -lt "$safe" ] && safe=$fpm_safe
+if [ "$endpoint_valid" -eq 0 ]; then
+    # DirectAdmin commonly runs many PHP-FPM masters/pools without exposing a
+    # status endpoint.  Keep the PHP root/version in the key: the same pool
+    # name under php81 and php83 is two different pools and must not share
+    # capacity.  Output is tab-delimited; pool names are sanitized before the
+    # snapshot is written, so a literal '|' cannot corrupt Lua's packing.
+    pool_max_data=$(
+        find "$FPM_CONFIG_ROOT"/php* -type f \( -name 'php-fpm.conf' -o -path '*/php-fpm.d/*.conf' \) \
+            -print 2>/dev/null |
+        while IFS= read -r conf; do
+            owner=${conf%%/etc/php-fpm*}
+            awk -v owner="$owner" '
+                /^[[:space:]]*\[/ {
+                    pool=$0; sub(/^[[:space:]]*\[/,"",pool); sub(/\][[:space:]]*$/,"",pool)
+                    if (pool=="global") pool=""
+                }
+                pool != "" && /^[[:space:]]*pm[.]max_children[[:space:]]*=/ {
+                    v=$0; sub(/^[^=]*=[[:space:]]*/,"",v); sub(/[[:space:]].*$/,"",v)
+                    if (v ~ /^[0-9]+$/ && v > 0) print owner "\t" pool "\t" v
+                }
+            ' "$conf"
+        done
+    )
+
+    ps_ok=1
+    if [ -z "$PS_BIN" ] || ! ps_raw=$("$PS_BIN" -eo pid=,ppid=,args= 2>/dev/null); then
+        ps_ok=0
+        ps_raw=
+    fi
+    pool_active_data=$(printf '%s\n' "$ps_raw" | awk '
+    function owner_of(a, p) {
+        if (match(a,/\/[^ )]+\/etc\/php-fpm[^ )]*/)) {
+            p=substr(a,RSTART,RLENGTH); sub(/\/etc\/php-fpm.*/,"",p); return p
+        }
+        return ""
+    }
+    {
+        pid=$1; ppid=$2; a=$0; sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]*/,"",a)
+        if (a ~ /php-fpm:[[:space:]]+master process/) master[pid]=owner_of(a)
+        else if (a ~ /php-fpm:[[:space:]]+pool[[:space:]]+/) {
+            p=a; sub(/^.*php-fpm:[[:space:]]+pool[[:space:]]+/,"",p); sub(/[[:space:]]+$/,"",p)
+            pool[pid]=p; parent[pid]=ppid
+        }
+    }
+    END {
+        for (pid in pool) {
+            cur=parent[pid]; o=""
+            for (i=1; i<=4 && cur!=""; i++) {
+                if (master[cur] != "") { o=master[cur]; break }
+                cur=parent[cur]
+            }
+            if (o=="") o="-"
+            print o "\t" pool[pid] "\t1"
+        }
+    }' )
+
+    pool_best=$(awk -F '\t' '
+        $1=="M" { max[$2 SUBSEP $3]+=$4; next }
+        $1=="A" { if ($2=="-") unknown[$3]+=$4; else active[$2 SUBSEP $3]+=$4; next }
+        END {
+            n=0; best=-1; bo="-"; bp="-"; ba=-1; bm=-1; ua=0; un=0
+            for (k in max) {
+                n++; split(k,x,SUBSEP); a=active[k]+0; m=max[k]+0
+                if (m>0 && a/m > best) { best=a/m; bo=x[1]; bp=x[2]; ba=a; bm=m }
+            }
+            for (p in unknown) { ua+=unknown[p]; un++ }
+            for (k in active) {
+                if (!(k in max)) { ua+=active[k]; un++ }
+            }
+            printf "%s\t%s\t%d\t%d\t%d\t%d\t%d\n",bo,bp,ba,bm,n,ua,un
+        }
+    ' <(printf '%s\n' "$pool_max_data" | awk -F '\t' 'NF>=3 {print "M\t"$0}') \
+      <(printf '%s\n' "$pool_active_data" | awk -F '\t' 'NF>=3 {print "A\t"$0}'))
+
+    IFS=$'\t' read -r pool_owner pool_name pool_a pool_m pool_n unknown_a unknown_n <<EOF
+$pool_best
+EOF
+    fpm_pools=${pool_n:-0}; fpm_unknown_active=${unknown_a:-0}; fpm_unknown_pools=${unknown_n:-0}
+    pool_records=$(awk -F '\t' '
+        $1=="M" { max[$2 SUBSEP $3]+=$4; next }
+        $1=="A" { if ($2=="-") next; active[$2 SUBSEP $3]+=$4; next }
+        END {
+            for (k in max) {
+                split(k,x,SUBSEP); print x[1] "\t" x[2] "\t" (active[k]+0) "\t" max[k]
+            }
+        }
+    ' <(printf '%s\n' "$pool_max_data" | awk -F '\t' 'NF>=3 {print "M\t"$0}') \
+      <(printf '%s\n' "$pool_active_data" | awk -F '\t' 'NF>=3 {print "A\t"$0}'))
+    if [ "$ps_ok" -eq 0 ]; then
+        fpm_active=-1; fpm_max=-1; fpm_pool=unknown; fpm_state=ps_error
+    elif [ "$fpm_unknown_active" -gt 0 ]; then
+        # Do not turn an unconfigured live pool into active=0 or make a
+        # partial measurement eligible for pressure/enforcement.
+        fpm_active=-1; fpm_max=-1; fpm_pool=unknown; fpm_state=partial
+    elif [ "${pool_m:-0}" -gt 0 ]; then
+        fpm_active=$pool_a; fpm_max=$pool_m
+        fpm_pool="${pool_owner}:${pool_name}"; fpm_state=pool
+    fi
 fi
+
+case "$fpm_pool" in
+    unknown|-) : ;;
+    *) fpm_pool=$(printf '%s' "$fpm_pool" | sed 's/[^A-Za-z0-9_.:-]/_/g') ;;
+esac
+
+# Build the trusted DA docroot inventory outside the request path.  The user
+# component is the only stable join available for DA's per-user FPM pool; Lua
+# refuses ambiguous/missing joins rather than attributing one pool to another
+# tenant.  This scan is diagnostic input and never decides a request.
+map_data=$(
+    find "$DA_HOME_ROOT" -mindepth 4 -maxdepth 4 -type d \
+        -path '*/domains/*/public_html' -print 2>/dev/null |
+    awk ' {
+        p = $0
+        # DA roots are /home/<user>/domains/<domain>/public_html.  Do not
+        # use a fixed slash-field ($3): tests, containers and alternate
+        # DA_HOME_ROOT prefixes add fields before /home/.
+        sub(/^.*\/home\//, "", p)
+        n = split(p, a, "/")
+        if (n >= 4 && a[2] == "domains" && a[4] == "public_html")
+            print $0 "\t" a[1]
+    }'
+)
+
+# When a user has pools with the same name under multiple PHP roots, join the
+# docroot to the PHP root recorded by DirectAdmin's generated Apache vhost.
+# This is an offline inventory read by the timer only.  If DA has no readable
+# vhost mapping, the Lua join remains deliberately ambiguous/fail-open.
+if [ -d "$DA_DATA_ROOT" ]; then
+    vhost_map=$(
+        find "$DA_DATA_ROOT" -type f -name 'httpd.conf' -print 2>/dev/null |
+        while IFS= read -r vf; do
+            awk '
+                function clean(s) {
+                    gsub(/[[:space:]" ]/, "", s); return s
+                }
+                function emit(    p) {
+                    if (root != "" && phproot != "") {
+                        p = root
+                        sub(/^.*\/home\//, "", p)
+                        n = split(p, a, "/")
+                        if (n >= 4 && a[2] == "domains" && a[4] == "public_html")
+                            print root "\t" phproot
+                    }
+                }
+                /^[[:space:]]*DocumentRoot[[:space:]]+/ {
+                    emit()
+                    root = $0
+                    sub(/^[^[:space:]]+[[:space:]]+/, "", root)
+                    root = clean(root); phproot = ""; next
+                }
+                /proxy:unix:.*\/php[0-9]+\// {
+                    if (match($0, /\/usr\/local\/php[0-9]+/))
+                        phproot = substr($0, RSTART, RLENGTH)
+                }
+                END { emit() }
+            ' "$vf"
+        done
+    )
+    if [ -n "$vhost_map" ]; then
+        # Replace the user-only row with the stronger root-qualified row when
+        # both inventories know the same docroot.  Keep user-only rows for DA
+        # configurations whose vhost file does not expose a socket.
+        map_data=$(awk -F '\t' -v vm="$vhost_map" '
+            BEGIN {
+                n = split(vm, lines, "\n")
+                for (i=1; i<=n; i++) {
+                    m = split(lines[i], x, "\t")
+                    if (m >= 2 && x[1] != "") rootver[x[1]] = x[2]
+                }
+            }
+            {
+                if ($1 in rootver) print $1 "\t" $2 "\t" rootver[$1]
+                else print $0
+            }
+        ' <<< "$map_data")
+    fi
+fi
+
+# There is deliberately no machine-wide safe_capacity anymore.  Apache's
+# MaxRequestWorkers and the worst FPM pool are diagnostics only; a global value
+# would reintroduce cross-tenant pressure on DirectAdmin.
+safe=-1
+capacity_percent=${ANTIBOT_CAPACITY_PERCENT:-70}
+case "$capacity_percent" in (''|*[!0-9]*) capacity_percent=70;; esac
+[ "$capacity_percent" -ge 1 ] && [ "$capacity_percent" -le 99 ] || capacity_percent=70
 
 ts=$(date +%s)
 origin=${ANTIBOT_ORIGIN_NAME:-apache-main}
 {
-    printf 'ts=%s busy=%s max=%s fpm_active=%s fpm_max=%s fpm_pool=%s fpm_pools=%s safe_capacity=%s origin=%s\n' \
-        "$ts" "$busy" "$max" "$fpm_active" "$fpm_max" "$fpm_pool" "$fpm_pools" "$safe" "$origin"
+    printf 'ts=%s busy=%s max=%s fpm_active=%s fpm_max=%s fpm_pool=%s fpm_pools=%s fpm_unknown_active=%s fpm_unknown_pools=%s fpm_state=%s capacity_percent=%s safe_capacity=%s origin=%s\n' \
+        "$ts" "$busy" "$max" "$fpm_active" "$fpm_max" "$fpm_pool" "$fpm_pools" "$fpm_unknown_active" "$fpm_unknown_pools" "$fpm_state" "$capacity_percent" "$safe" "$origin"
+    while IFS=$'\t' read -r po pn pa pm; do
+        [ -n "${po:-}" ] || continue
+        sp=$(printf '%s:%s' "$po" "$pn" | sed 's/[^A-Za-z0-9_.:-]/_/g')
+        sr=$(printf '%s' "$po" | sed 's/[^A-Za-z0-9_.:-]/_/g')
+        psafe=$((pm * capacity_percent / 100))
+        printf 'pool_owner=%s pool_root=%s pool_name=%s pool_id=%s pool_active=%s pool_max=%s pool_safe=%s pool_state=pool\n' \
+            "$(printf '%s' "$po" | sed 's/[^A-Za-z0-9_.:-]/_/g')" \
+            "$sr" "$(printf '%s' "$pn" | sed 's/[^A-Za-z0-9_.:-]/_/g')" "$sp" "$pa" "$pm" "$psafe"
+    done <<EOF
+$pool_records
+EOF
+    while IFS=$'\t' read -r md mu mr; do
+        [ -n "${md:-}" ] || continue
+        [ -n "${mr:-}" ] || mr=-
+        printf 'map_docroot=%s map_user=%s map_php_root=%s\n' "$md" "$mu" \
+            "$(printf '%s' "$mr" | sed 's/[^A-Za-z0-9_.:-]/_/g')"
+    done <<EOF
+$map_data
+EOF
 } >"$TMP" || exit 1
 mv -f -- "$TMP" "$OUT" || { rm -f -- "$TMP"; exit 1; }
 
-printf 'ts=%s busy=%s max=%s fpm_active=%s fpm_max=%s fpm_pool=%s fpm_pools=%s safe_capacity=%s origin=%s\n' \
-    "$ts" "$busy" "$max" "$fpm_active" "$fpm_max" "$fpm_pool" "$fpm_pools" "$safe" "$origin" >>"$LOG" 2>/dev/null || true
+printf 'ts=%s busy=%s max=%s fpm_active=%s fpm_max=%s fpm_pool=%s fpm_pools=%s fpm_unknown_active=%s fpm_unknown_pools=%s fpm_state=%s capacity_percent=%s safe_capacity=%s origin=%s\n' \
+    "$ts" "$busy" "$max" "$fpm_active" "$fpm_max" "$fpm_pool" "$fpm_pools" "$fpm_unknown_active" "$fpm_unknown_pools" "$fpm_state" "$capacity_percent" "$safe" "$origin" >>"$LOG" 2>/dev/null || true

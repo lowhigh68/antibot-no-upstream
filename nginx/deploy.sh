@@ -425,6 +425,9 @@ Type=oneshot
 ExecStart=/bin/bash $TARGET_DIR/waf/scripts/antibot-origin-snapshot.sh
 Environment=ANTIBOT_HTTPD_STATUS_URL=http://127.0.0.1:8099/server-status?auto
 Environment=ANTIBOT_HTTPD_BIN=$httpd_bin
+Environment=ANTIBOT_CAPACITY_PERCENT=70
+Environment=ANTIBOT_DA_HOME_ROOT=/home
+Environment=ANTIBOT_DA_DATA_ROOT=/usr/local/directadmin/data/users
 EOF
     cat > "$timer_file" <<'EOF'
 [Unit]
@@ -907,6 +910,12 @@ if [ $DO_RELOAD -eq 1 ]; then
     tail -50 /var/log/antibot/.deploy_ts > /var/log/antibot/.deploy_ts.tmp
     mv /var/log/antibot/.deploy_ts.tmp /var/log/antibot/.deploy_ts
     echo "    moc deploy -> /var/log/antibot/.deploy_ts"
+    # Shadow reports use dedicated markers so a later deploy cannot mix the
+    # origin-pool and resource-work populations with an older code version.
+    mkdir -p /etc/antibot
+    date +%s > /etc/antibot/og.deploy_ts
+    date +%s > /etc/antibot/rwb.deploy_ts
+    echo "    moc shadow -> /etc/antibot/og.deploy_ts + /etc/antibot/rwb.deploy_ts"
 else
     echo "[6] Bo qua reload (--no-reload)"
 fi
