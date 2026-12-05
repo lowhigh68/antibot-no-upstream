@@ -45,7 +45,7 @@ ok(not guard.parse("ts=100 busy=101 max=100"), "busy above max rejected")
 ngx.var = { document_root = "/home/u/domains/a/public_html" }
 ngx.md5 = function() return "scopehash" end
 values["og:scope:scopehash"] =
-    "v2|100|90|100|9|10|7|/usr_local_php81:napthung|pool|2|0|0"
+    "v2|100|90|100|9|10|7|/usr_local_php81:napthung|pool|2|0|0|apache-main"
 local ctx = {}
 local would = guard.evaluate(ctx, 10)
 ok(would, "saturated host candidate reported")

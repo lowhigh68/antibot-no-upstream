@@ -48,7 +48,13 @@ local function parse(raw)
     -- The collector writes one header followed by pool and docroot-map lines.
     -- Parse each line independently so repeated pool fields do not overwrite
     -- one another. Only the scoped v2 records are accepted by request code.
+    local line_count = 0
+    local max_lines = 10000
     for line in raw:gmatch("[^\r\n]+") do
+        line_count = line_count + 1
+        if line_count > max_lines then
+            return nil, "snapshot has too many lines"
+        end
         local fields = {}
         for k, v in line:gmatch("([%w_]+)=([^%s\r\n]+)") do
             fields[k] = v
@@ -122,12 +128,19 @@ local function refresh()
     local d = dict()
     if not d then return false, "antibot_cache unavailable" end
     local ttl = math.max(math.floor(tonumber(c.stale_seconds) or 30) * 2, 10)
+    local pools_by_user = {}
+    for _, p in ipairs(snap.pools) do
+        local user = tostring(p.pool_name or "")
+        pools_by_user[user] = pools_by_user[user] or {}
+        pools_by_user[user][#pools_by_user[user] + 1] = p
+    end
     local count = 0
     for _, m in ipairs(snap.maps) do
         local root, user = tostring(m.map_docroot or ""), tostring(m.map_user or "")
         local map_php_root = tostring(m.map_php_root or "-")
         local chosen
-        for _, p in ipairs(snap.pools) do
+        if map_php_root ~= "ambiguous" then
+          for _, p in ipairs(pools_by_user[user] or {}) do
             local same_user = tostring(p.pool_name or "") == user
             local same_root = map_php_root == "-"
                 or tostring(p.pool_root or p.pool_owner or "") == map_php_root
@@ -135,6 +148,7 @@ local function refresh()
                 if chosen then chosen = false; break end
                 chosen = p
             end
+          end
         end
         -- A missing or ambiguous DA join is deliberately omitted. It is safer
         -- to lose one telemetry sample than to assign another user's pool.
@@ -147,7 +161,8 @@ local function refresh()
                 tostring(chosen.pool_safe or -1), safe_pool,
                 tostring(chosen.pool_state or "unknown"), tostring(snap.fpm_pools or 0),
                 tostring(snap.fpm_unknown_active or 0),
-                tostring(snap.fpm_unknown_pools or 0)
+                tostring(snap.fpm_unknown_pools or 0),
+                (tostring(snap.origin or "unknown"):gsub("[|%s]", "_"))
             }, "|")
             local ok, set_err = d:set("og:scope:" .. key, packed, ttl)
             if not ok then
@@ -182,7 +197,7 @@ local function snapshot()
             fpm_pool, fpm_state = fields[8], fields[9]
             fpm_pools_raw, fpm_unknown_active_raw = fields[10], fields[11]
             fpm_unknown_pools_raw = fields[12]
-            origin = "apache-main"
+            origin = fields[13] or "unknown"
         end
     end
     local ts = number(ts_raw)

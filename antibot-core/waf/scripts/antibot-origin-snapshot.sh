@@ -14,6 +14,7 @@ FPM_CONFIG_ROOT=${ANTIBOT_FPM_CONFIG_ROOT:-/usr/local}
 PS_BIN=${ANTIBOT_PS_BIN:-$(command -v ps 2>/dev/null || true)}
 DA_HOME_ROOT=${ANTIBOT_DA_HOME_ROOT:-/home}
 DA_DATA_ROOT=${ANTIBOT_DA_DATA_ROOT:-/usr/local/directadmin/data/users}
+MAX_SNAPSHOT_LINES=${ANTIBOT_MAX_SNAPSHOT_LINES:-10000}
 
 # systemd has a deliberately small PATH on some DirectAdmin/AlmaLinux hosts;
 # do not depend on `command -v httpd` there.
@@ -198,13 +199,13 @@ case "$fpm_pool" in
     *) fpm_pool=$(printf '%s' "$fpm_pool" | sed 's/[^A-Za-z0-9_.:-]/_/g') ;;
 esac
 
-# Build the trusted DA docroot inventory outside the request path.  The user
-# component is the only stable join available for DA's per-user FPM pool; Lua
-# refuses ambiguous/missing joins rather than attributing one pool to another
-# tenant.  This scan is diagnostic input and never decides a request.
-map_data=$(
-    find "$DA_HOME_ROOT" -mindepth 4 -maxdepth 4 -type d \
-        -path '*/domains/*/public_html' -print 2>/dev/null |
+# Build a fallback DA docroot inventory outside the request path.  The vhost
+# inventory below is preferred because it also contains subdomain/private_html
+# roots; this fallback covers hosts whose generated httpd.conf is unavailable.
+fallback_map=$(
+    find "$DA_HOME_ROOT" -mindepth 4 -maxdepth 4 -type d \( \
+        -path '*/domains/*/public_html' -o \
+        -path '*/domains/*/private_html' \) -print 2>/dev/null |
     awk ' {
         p = $0
         # DA roots are /home/<user>/domains/<domain>/public_html.  Do not
@@ -212,10 +213,12 @@ map_data=$(
         # DA_HOME_ROOT prefixes add fields before /home/.
         sub(/^.*\/home\//, "", p)
         n = split(p, a, "/")
-        if (n >= 4 && a[2] == "domains" && a[4] == "public_html")
+        if (n >= 4 && a[2] == "domains" \
+            && (a[4] == "public_html" || a[4] == "private_html"))
             print $0 "\t" a[1]
     }'
 )
+map_data=$fallback_map
 
 # When a user has pools with the same name under multiple PHP roots, join the
 # docroot to the PHP root recorded by DirectAdmin's generated Apache vhost.
@@ -226,23 +229,23 @@ if [ -d "$DA_DATA_ROOT" ]; then
         find "$DA_DATA_ROOT" -type f -name 'httpd.conf' -print 2>/dev/null |
         while IFS= read -r vf; do
             awk '
-                function clean(s) {
-                    gsub(/[[:space:]" ]/, "", s); return s
-                }
-                function emit(    p) {
-                    if (root != "" && phproot != "") {
+                function emit(    p,n,a,user) {
+                    if (root != "") {
                         p = root
                         sub(/^.*\/home\//, "", p)
                         n = split(p, a, "/")
-                        if (n >= 4 && a[2] == "domains" && a[4] == "public_html")
-                            print root "\t" phproot
+                        if (n >= 4 && a[2] == "domains" \
+                            && (a[4] == "public_html" || a[4] == "private_html")) {
+                            user = a[1]
+                            print root "\t" user "\t" (phproot == "" ? "-" : phproot)
+                        }
                     }
                 }
                 /^[[:space:]]*DocumentRoot[[:space:]]+/ {
                     emit()
-                    root = $0
-                    sub(/^[^[:space:]]+[[:space:]]+/, "", root)
-                    root = clean(root); phproot = ""; next
+                    root = $2
+                    gsub(/^"|"$/, "", root)
+                    phproot = ""; next
                 }
                 /proxy:unix:.*\/php[0-9]+\// {
                     if (match($0, /\/usr\/local\/php[0-9]+/))
@@ -252,24 +255,22 @@ if [ -d "$DA_DATA_ROOT" ]; then
             ' "$vf"
         done
     )
-    if [ -n "$vhost_map" ]; then
-        # Replace the user-only row with the stronger root-qualified row when
-        # both inventories know the same docroot.  Keep user-only rows for DA
-        # configurations whose vhost file does not expose a socket.
-        map_data=$(awk -F '\t' -v vm="$vhost_map" '
-            BEGIN {
-                n = split(vm, lines, "\n")
-                for (i=1; i<=n; i++) {
-                    m = split(lines[i], x, "\t")
-                    if (m >= 2 && x[1] != "") rootver[x[1]] = x[2]
-                }
-            }
-            {
-                if ($1 in rootver) print $1 "\t" $2 "\t" rootver[$1]
-                else print $0
-            }
-        ' <<< "$map_data")
-    fi
+    # Prefer vhost rows.  Conflicting PHP roots for the same docroot are
+    # retained as an explicit `ambiguous` value so Lua will not guess.
+    map_data=$( {
+        printf '%s\n' "$vhost_map"
+        printf '%s\n' "$fallback_map"
+    } | awk -F '\t' '
+        NF >= 2 && $1 != "" {
+            root=$1; user=$2; php=(NF >= 3 && $3 != "" ? $3 : "-")
+            if (!(root in seen)) { seen[root]=1; u[root]=user; p[root]=php }
+            else if (u[root] != user || (p[root] != php && p[root] != "-" && php != "-")) conflict[root]=1
+        }
+        END {
+            for (root in seen)
+                print root "\t" u[root] "\t" (conflict[root] ? "ambiguous" : p[root])
+        }'
+    )
 fi
 
 # There is deliberately no machine-wide safe_capacity anymore.  Apache's

@@ -4,10 +4,16 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/origin-snapshot-test.XXXXXX")
 trap 'rm -rf -- "$T"' EXIT
 mkdir -p "$T/php81/etc/php-fpm.d" "$T/php83/etc/php-fpm.d" "$T/bin" "$T/log" \
     "$T/da/users/napthung" \
-    "$T/home/napthung/domains/site.test/public_html"
+    "$T/home/napthung/domains/site.test/public_html" \
+    "$T/home/napthung/domains/site.test/public_html/shop" \
+    "$T/home/napthung/domains/secure.test/private_html"
 
 cat > "$T/da/users/napthung/httpd.conf" <<EOF
-DocumentRoot "$T/home/napthung/domains/site.test/public_html"
+$(printf '\t')DocumentRoot "$T/home/napthung/domains/site.test/public_html"
+    SetHandler "proxy:unix:/usr/local/php81/sockets/webapps.sock|fcgi://localhost"
+$(printf '\t')DocumentRoot "$T/home/napthung/domains/site.test/public_html/shop"
+    SetHandler "proxy:unix:/usr/local/php81/sockets/webapps.sock|fcgi://localhost"
+$(printf '\t')DocumentRoot "$T/home/napthung/domains/secure.test/private_html"
     SetHandler "proxy:unix:/usr/local/php81/sockets/webapps.sock|fcgi://localhost"
 EOF
 
@@ -72,6 +78,8 @@ grep -q 'safe_capacity=-1' "$T/out"
 grep -q 'pool_name=napthung.*pool_active=2.*pool_max=4.*pool_safe=2' "$T/out"
 grep -q 'map_docroot=.*home/napthung/domains/site.test/public_html map_user=napthung' "$T/out"
 grep -q 'map_docroot=.*home/napthung/domains/site.test/public_html map_user=napthung map_php_root=.*usr_local_php81' "$T/out"
+grep -q 'map_docroot=.*public_html/shop map_user=napthung map_php_root=.*usr_local_php81' "$T/out"
+grep -q 'map_docroot=.*secure.test/private_html map_user=napthung map_php_root=.*usr_local_php81' "$T/out"
 
 # A live pool absent from configuration is unknown, never active=0.
 cat > "$T/bin/ps" <<EOF
@@ -111,4 +119,4 @@ run_snapshot
 ! grep -q 'fpm_pool=.*|' "$T/out"
 grep -q 'fpm_state=pool' "$T/out"
 
-echo 'origin_snapshot_test: 14 pass, 0 fail'
+echo 'origin_snapshot_test: 19 pass, 0 fail'
