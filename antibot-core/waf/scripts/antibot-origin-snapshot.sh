@@ -10,6 +10,8 @@ LOG=${ANTIBOT_ORIGIN_LOG:-/var/log/antibot/httpd-guard.log}
 STATUS_URL=${ANTIBOT_HTTPD_STATUS_URL:-http://127.0.0.1/server-status?auto}
 TMP="${OUT}.tmp.$$"
 HTTPD_BIN=${ANTIBOT_HTTPD_BIN:-}
+FPM_CONFIG_ROOT=${ANTIBOT_FPM_CONFIG_ROOT:-/usr/local}
+PS_BIN=${ANTIBOT_PS_BIN:-$(command -v ps 2>/dev/null || true)}
 
 # systemd has a deliberately small PATH on some DirectAdmin/AlmaLinux hosts;
 # do not depend on `command -v httpd` there.
@@ -60,11 +62,12 @@ case "$busy" in (''|*[!0-9]*) exit 0;; esac
 case "$max" in (''|*[!0-9]*|0) exit 0;; esac
 [ "$busy" -le "$max" ] || exit 0
 
-# Optional FPM status endpoint.  It is intentionally opt-in: different
-# DirectAdmin/PHP-FPM layouts expose different URLs.  Apache-only snapshots
-# remain valid and are still useful for adaptive pressure.
+# Optional FPM status endpoint.  It is a supplementary source when configured;
+# automatic per-pool discovery below remains the default for DirectAdmin hosts.
 fpm_active=-1
 fpm_max=-1
+fpm_pool=-
+fpm_pools=0
 if [ -n "${ANTIBOT_FPM_STATUS_URL:-}" ]; then
     fpm_raw=$(curl -fsS --max-time 1 --connect-timeout 1 \
         "$ANTIBOT_FPM_STATUS_URL" 2>/dev/null || true)
@@ -78,9 +81,73 @@ if [ -n "${ANTIBOT_FPM_STATUS_URL:-}" ]; then
     case "$fpm_max" in (''|*[!0-9]*) fpm_max=-1;; esac
 fi
 
-# Apache MaxRequestWorkers is not the PHP/application capacity.  Do not turn
-# it into a false safe budget when FPM capacity is unknown; Lua will use the
-# conservative fallback_host_limit until ANTIBOT_FPM_MAX_CHILDREN is supplied.
+# DirectAdmin commonly runs many PHP-FPM masters/pools without exposing a
+# status endpoint.  Discover every configured pm.max_children and count live
+# `php-fpm: pool NAME` workers.  The worst active/max ratio is used as the FPM
+# pressure signal; this avoids an idle pool hiding a saturated pool.
+pool_max_data=$(
+    find "$FPM_CONFIG_ROOT"/php* -type f \( -name 'php-fpm.conf' -o -path '*/php-fpm.d/*.conf' \) \
+        -print 2>/dev/null |
+    while IFS= read -r conf; do
+        awk '
+            /^[[:space:]]*\[/ {
+                pool=$0
+                sub(/^[[:space:]]*\[/,"",pool)
+                sub(/\][[:space:]]*$/,"",pool)
+                if (pool=="global") pool=""
+            }
+            pool != "" && /^[[:space:]]*pm[.]max_children[[:space:]]*=/ {
+                v=$0
+                sub(/^[^=]*=[[:space:]]*/,"",v)
+                sub(/[[:space:]].*$/,"",v)
+                if (v ~ /^[0-9]+$/ && v > 0) print pool "\t" v
+            }
+        ' "$conf"
+    done
+)
+pool_active_data=$("$PS_BIN" -eo args= 2>/dev/null | awk '
+    /php-fpm:[[:space:]]+pool[[:space:]]+/ {
+        p=$0
+        sub(/^.*php-fpm:[[:space:]]+pool[[:space:]]+/,"",p)
+        sub(/[[:space:]]+$/,"",p)
+        if (p != "") active[p]++
+    }
+    END { for (p in active) print p "\t" active[p] }
+')
+
+if [ -n "$pool_max_data" ]; then
+    pool_best=$(awk -F '\t' '
+        FNR==NR { max[$1]+=$2; next }
+        NF>=2 { active[$1]+=$2 }
+        END {
+            n=0; best=-1; bp="-"; ba=-1; bm=-1
+            for (p in max) {
+                n++
+                a=active[p]+0; m=max[p]+0
+                if (m>0 && a/m > best) { best=a/m; bp=p; ba=a; bm=m }
+            }
+            if (n>0 && bm>0) printf "%s|%d|%d|%d\n",bp,ba,bm,n
+        }
+    ' <(printf '%s\n' "$pool_max_data") <(printf '%s\n' "$pool_active_data"))
+    if [ -n "$pool_best" ]; then
+        IFS='|' read -r pool_name pool_a pool_m pool_n <<EOF
+$pool_best
+EOF
+        # Prefer the discovered per-pool ratio over an aggregate endpoint when
+        # it is higher; otherwise retain the explicit endpoint measurement.
+        if [ "$fpm_max" -le 0 ] || awk -v a="$pool_a" -v m="$pool_m" \
+            -v ea="$fpm_active" -v em="$fpm_max" 'BEGIN { exit !(em<=0 || a/m > ea/em) }'; then
+            fpm_active=$pool_a
+            fpm_max=$pool_m
+            fpm_pool=$pool_name
+        fi
+        fpm_pools=$pool_n
+    fi
+fi
+
+# Apache MaxRequestWorkers is not the PHP/application capacity.  The selected
+# FPM pool capacity is used when discovered; otherwise safe_capacity stays -1
+# and Lua uses its conservative fallback_host_limit.
 safe=-1
 if [ "$max" -gt 0 ] && [ "$fpm_max" -gt 0 ]; then
     httpd_safe=$((max * 70 / 100))
@@ -92,10 +159,10 @@ fi
 ts=$(date +%s)
 origin=${ANTIBOT_ORIGIN_NAME:-apache-main}
 {
-    printf 'ts=%s busy=%s max=%s fpm_active=%s fpm_max=%s safe_capacity=%s origin=%s\n' \
-        "$ts" "$busy" "$max" "$fpm_active" "$fpm_max" "$safe" "$origin"
+    printf 'ts=%s busy=%s max=%s fpm_active=%s fpm_max=%s fpm_pool=%s fpm_pools=%s safe_capacity=%s origin=%s\n' \
+        "$ts" "$busy" "$max" "$fpm_active" "$fpm_max" "$fpm_pool" "$fpm_pools" "$safe" "$origin"
 } >"$TMP" || exit 1
 mv -f -- "$TMP" "$OUT" || { rm -f -- "$TMP"; exit 1; }
 
-printf 'ts=%s busy=%s max=%s fpm_active=%s fpm_max=%s safe_capacity=%s origin=%s\n' \
-    "$ts" "$busy" "$max" "$fpm_active" "$fpm_max" "$safe" "$origin" >>"$LOG" 2>/dev/null || true
+printf 'ts=%s busy=%s max=%s fpm_active=%s fpm_max=%s fpm_pool=%s fpm_pools=%s safe_capacity=%s origin=%s\n' \
+    "$ts" "$busy" "$max" "$fpm_active" "$fpm_max" "$fpm_pool" "$fpm_pools" "$safe" "$origin" >>"$LOG" 2>/dev/null || true

@@ -454,6 +454,10 @@ echo "-- ogstat.sh (origin-guard shadow deadline contract) --"
 sh_suite ogstat_test "$HERE/ogstat_test.sh" || rc=1
 
 echo
+echo "-- origin snapshot (Apache + PHP-FPM pool capacity) --"
+sh_suite origin_snapshot_test "$HERE/origin_snapshot_test.sh" || rc=1
+
+echo
 echo "-- qchreplay.sh (offline historical incident replay) ----"
 sh_suite qchreplay_test "$HERE/qchreplay_test.sh" || rc=1
 
