@@ -387,6 +387,7 @@ After=httpd.service
 Type=oneshot
 ExecStart=/bin/bash $TARGET_DIR/waf/scripts/antibot-origin-snapshot.sh
 Environment=ANTIBOT_HTTPD_STATUS_URL=http://127.0.0.1:8099/server-status?auto
+Environment=ANTIBOT_HTTPD_BIN=$httpd_bin
 EOF
     cat > "$timer_file" <<'EOF'
 [Unit]
