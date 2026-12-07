@@ -1059,6 +1059,49 @@ _M.dynamic_guard = {
         mode  = "enforce",
         limit = 16,
     },
+    -- Total live dynamic work on ONE docroot, NOT divided by source.  The two
+    -- axes above key on `digest(ctx.ip)`, so a campaign spread over thousands
+    -- of addresses at one or two requests each never reaches either ceiling
+    -- while still occupying the whole PHP pool.  This axis closes that gap and
+    -- is the only one here that does not ask who is calling.
+    --
+    -- Measured 07-12-2026, asiaprinting.net (cloud186-126), one hour:
+    --   peak concurrent dynamic requests   86
+    --   seconds spent at 50-99 concurrent  609  (25% of the window)
+    --   pm.max_children for the pool       10
+    --   ordinary load, same window (dgtn)  1-8
+    --   requests that completed with 200   53 of 3,136
+    --   2,095 source IPs over 1,403 /24 networks, 1.5 req/IP,
+    --   0.87 req/s aggregate, score clustered at 7.5 (a valid pageview).
+    -- Every rate-shaped and score-shaped layer reads normal on that traffic;
+    -- only concurrency is 8.6x capacity.
+    --
+    -- ENFORCE from the first deploy, deliberately, and NOT shadow-first.  The
+    -- gap between ordinary peak (8) and attack peak (86) is 10x, so the
+    -- threshold does not sit in a measurement grey zone that more days of
+    -- telemetry would narrow.  Three structural properties carry the FP risk
+    -- instead of a waiting period:
+    --   1. 40 is 5x ordinary peak, and a browser opens at most 6 connections
+    --      per host, so one real visitor cannot reach it.
+    --   2. `tenant_capacity` raises the ceiling to 64 for a verified session
+    --      or a host-issued cookie with first-party richness.
+    --   3. The reject is 503 + Retry-After only: no ban, no score, no
+    --      `ip_risk` write, so a wrong threshold cannot compound.
+    -- At 40 concurrent the pool is already 4x oversubscribed and real clients
+    -- are receiving 499 after ~29s; an immediate 503 is strictly better for
+    -- them and frees the pool for the requests that can still finish.
+    tenant_total = {
+        mode  = "enforce",
+        limit = 40,
+        -- Same evidence gate as `tenant_client`: a recognized cookie plus
+        -- accumulated richness, or a pipeline-verified session.  Capacity
+        -- priority, not a bypass -- `tenant_client` and `server_client` are
+        -- still acquired independently on the same request.
+        first_party_limit = 64,
+        first_party_richness = 0.5,
+        status = 503,
+        retry_after = 5,
+    },
     path_spray = {
         mode           = "enforce",
         -- Path diversity has different meanings by request semantics.  A page

@@ -2049,6 +2049,14 @@ cfg.dynamic_guard = {
         first_party_limit = 4, first_party_richness = 0.5,
     },
     server_client = { mode = "shadow", limit = 4 },
+    -- Source-independent docroot total.  Limit 6 sits ABOVE both source axes
+    -- (2 and 4) on purpose: a one-request-per-address campaign must be able to
+    -- cross it while neither source axis ever fires.
+    tenant_total = {
+        mode = "shadow", limit = 6,
+        first_party_limit = 8, first_party_richness = 0.5,
+        status = 503, retry_after = 5,
+    },
     path_spray = {
         mode = "shadow", window = 10, shards = 16,
         min_hits = 3, min_paths = 3, min_costly = 1,
@@ -2130,6 +2138,106 @@ for _, item in ipairs({ dg1, dg2, dg3, dg4, dg5 }) do
 end
 eq(dg5.dynamic_server_remaining, 0,
    "generic slots release idempotent va het ve zero")
+
+-- Distributed concurrency exhaustion.  Measured 07-12-2026 on asiaprinting.net:
+-- 2,095 source IPs over 1,403 /24 networks, 1.5 requests per address, 0.87
+-- req/s aggregate, score clustered at 7.5 -- and 86 concurrent requests
+-- against a 10-process pool.  Every source-keyed axis reads normal on that
+-- traffic, which is exactly what this axis exists to catch.  One request per
+-- address is the shape, so `tenant_client`/`server_client` must stay at 1.
+fake_ngx.shared.antibot_cache = Dict.new()
+fake_ngx.var.document_root = "/home/swarm/public_html"
+fake_ngx.var.server_name = "swarm.test"
+fake_ngx.var.uri = "/dynamic"
+clock = 3200
+-- One table, not one local per case: this function is near LuaJIT's 200-local
+-- ceiling and each loose local brings the whole file closer to not compiling.
+local tt = { swarm = {}, hard = {} }
+for i = 1, 7 do
+    local item = dgctx("203.0.113." .. tostring(i), "/dynamic")
+    tt.swarm[i] = item
+    dynamic_guard.before(item); dynamic_guard.admit(item)
+end
+eq(tt.swarm[7].dynamic_tenant_inflight, 1,
+   "moi IP mot request: truc tenant_client KHONG thay gi")
+eq(tt.swarm[7].dynamic_server_inflight, 1,
+   "moi IP mot request: truc server_client KHONG thay gi")
+eq(tt.swarm[7].dynamic_total_inflight, 7,
+   "truc tenant_total dem TONG tren docroot, khong chia theo IP")
+eq(tt.swarm[7].dynamic_total_limit, 6, "tran doc tu cau hinh")
+ok(tostring(tt.swarm[7].dynamic_guard_cause):find(
+    "tenant_total_concurrency", 1, true) ~= nil,
+   "vuot tran sinh cause rieng, khong tron voi hai truc kia")
+-- `nil`, not `false`: the module only sets the flag when a cause exists, so
+-- absence means "no candidate was raised", not "evaluated and cleared".
+eq(tt.swarm[6].dynamic_guard_would_reject, nil,
+   "dung tran thi chua phai candidate")
+eq(tt.swarm[7].dynamic_guard_rejected, nil,
+   "shadow khong chan")
+for _, item in ipairs(tt.swarm) do dynamic_guard.after(item) end
+eq(tt.swarm[7].dynamic_total_remaining, 0,
+   "nha het slot tenant_total ve zero")
+
+-- Enforce: the reject must be 503 (capacity), never 429 (caller blame), and
+-- it must carry this axis' own Retry-After.
+cfg.dynamic_guard.tenant_total.mode = "enforce"
+fake_ngx.shared.antibot_cache = Dict.new()
+fake_ngx.header = {}
+clock = 3300
+for i = 1, 7 do
+    local item = dgctx("203.0.113.1" .. tostring(i), "/dynamic")
+    tt.hard[i] = item
+    dynamic_guard.before(item)
+    local _, exited = dynamic_guard.admit(item)
+    item.exited = exited
+end
+eq(tt.hard[6].exited, false, "dung tran van duoc vao")
+eq(tt.hard[7].exited, true, "vuot tran thi enforce chan")
+eq(tt.hard[7].dynamic_guard_rejected, true, "co ghi nhan reject")
+eq(fake_ngx.status, 503,
+   "503 = het cong suat, KHONG phai 429 = ban goi qua nhieu")
+eq(tostring(fake_ngx.header["Retry-After"]), "5",
+   "Retry-After rieng cua truc nay")
+eq(tt.hard[7].action, "throttled", "action dat truoc khi thoat")
+eq(tt.hard[7].action_reason, "dynamic_guard:tenant_total_concurrency",
+   "reason noi ro truc nao chan")
+-- A rejected request reached no backend, so it must not keep a slot.
+eq(tt.hard[7].dynamic_guard_admitted, false,
+   "request bi tu choi KHONG giu slot")
+-- At a saturated docroot the next arrival is still refused -- that is the
+-- point of the axis.  The test that the slot really came back is that an
+-- arrival succeeds once a LIVE request releases one; without the
+-- release-before-reject the pool would leak and never recover.
+tt.freed = dgctx("203.0.113.199", "/dynamic")
+dynamic_guard.before(tt.freed)
+tt.still_full = select(2, dynamic_guard.admit(tt.freed))
+eq(tt.still_full, true,
+   "docroot con day thi request sau van bi chan")
+dynamic_guard.after(tt.hard[1])
+tt.freed = dgctx("203.0.113.198", "/dynamic")
+dynamic_guard.before(tt.freed)
+tt.freed_exit = select(2, dynamic_guard.admit(tt.freed))
+eq(tt.freed_exit, false,
+   "mot slot duoc nha thi request sau vao duoc: pool khong ri")
+eq(tt.freed.dynamic_total_inflight, 6,
+   "live tro ve dung tran sau khi nha mot slot")
+
+-- First-party reserve: a verified session gets the higher ceiling on the same
+-- docroot state.  Capacity priority, not a bypass.
+eq(tt.hard[7].dynamic_total_limit, 6, "khach thuong: tran 6")
+tt.fp = dgctx("203.0.113.200", "/dynamic")
+tt.fp.verified = true
+dynamic_guard.before(tt.fp)
+tt.fp_exit = select(2, dynamic_guard.admit(tt.fp))
+eq(tt.fp.dynamic_total_limit, 8,
+   "phien verified nhan tran du tru 8")
+eq(tt.fp_exit, false,
+   "o muc 7 live, verified van vao duoc trong khi khach thuong bi chan")
+cfg.dynamic_guard.tenant_total.mode = "shadow"
+fake_ngx.status = 200
+fake_ngx.header = {}
+fake_ngx.var.document_root = "/home/a/public_html"
+fake_ngx.var.server_name = "a.test"
 
 fake_ngx.shared.antibot_cache = Dict.new()
 local dg_static = dgctx("198.51.100.101", "/a.css")

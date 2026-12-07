@@ -737,6 +737,7 @@ function _M.run(ctx)
     if ctx.dynamic_guard_scope then
         dynamic_guard_str = string.format(
             " dgmode=%s dgscope=%s dgtn=%s/%s dgsn=%s/%s" ..
+            " dgttn=%s/%s dgttmode=%s" ..
             " dgwould=%s dgthr=%s dgcause=%s" ..
             " dgph=%s/%s dgpd=%s/%s dgpc=%s/%s dgpath=%s dguri=%s" ..
             " qch=%s qcd=%s qcw=%s qcb=%s qcx=%s qcr=%s" ..
@@ -762,6 +763,12 @@ function _M.run(ctx)
             tostring(ctx.dynamic_tenant_limit or "-"),
             tostring(ctx.dynamic_server_inflight or "-"),
             tostring(ctx.dynamic_server_limit or "-"),
+            -- Total live dynamic work on this docroot, source-independent.
+            -- `-` means the axis did not acquire (off, static miss, or the
+            -- request never reached `admit`) -- never read it as zero.
+            tostring(ctx.dynamic_total_inflight or "-"),
+            tostring(ctx.dynamic_total_limit or "-"),
+            tostring(ctx.dynamic_total_mode or "-"),
             tostring(ctx.dynamic_guard_would_reject or false),
             tostring(ctx.dynamic_guard_rejected or false),
             tostring(ctx.dynamic_guard_cause or "-"),

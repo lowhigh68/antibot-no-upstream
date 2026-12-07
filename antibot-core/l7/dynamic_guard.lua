@@ -976,6 +976,10 @@ local function reject(ctx, c, cause, status)
            and type(c.resource_work_budget) == "table" then
             retry_after = c.resource_work_budget.retry_after or retry_after
         end
+        if cause == "tenant_total_concurrency"
+           and type(c.tenant_total) == "table" then
+            retry_after = c.tenant_total.retry_after or retry_after
+        end
         ngx.header["Retry-After"] = tostring(retry_after)
     end
     ngx.header["Cache-Control"] = "no-store"
@@ -1031,11 +1035,19 @@ function _M.admit(ctx)
     local _, server_mode, server_limit =
         axis_config(c, "server_client", 16)
     tenant_limit = tenant_capacity(ctx, tenant_spec, tenant_limit)
+    -- Total live work on this docroot, independent of who is calling.  Both
+    -- axes above key on the source, so a campaign at one request per address
+    -- never reaches either limit while still filling the PHP pool.
+    local total_spec, total_mode, total_limit =
+        axis_config(c, "tenant_total", 40)
+    total_limit = tenant_capacity(ctx, total_spec, total_limit)
     ctx.dynamic_guard_mode = tostring(c.mode or "shadow")
     ctx.dynamic_tenant_mode = tenant_mode
     ctx.dynamic_server_mode = server_mode
+    ctx.dynamic_total_mode = total_mode
     ctx.dynamic_tenant_limit = tenant_limit
     ctx.dynamic_server_limit = server_limit
+    ctx.dynamic_total_limit = total_limit
 
     -- Khong acquire vao pool co quyen enforce neu request sap internal-redirect
     -- qua `@static_backend`. Ngoai nguy co mat `ngx.ctx`/duong release, ngay ca
@@ -1048,7 +1060,7 @@ function _M.admit(ctx)
 
     local slots = {}
     local degraded = false
-    local tenant_slot, server_slot, err
+    local tenant_slot, server_slot, total_slot, err
     if not miss_bypass and tenant_mode ~= "off" and tenant_limit > 0 then
         tenant_slot, err = acquire(dict,
             "dg:tenant:" .. scope .. ":" .. source,
@@ -1077,6 +1089,22 @@ function _M.admit(ctx)
         if err then degraded = true; log_dict_error("server_ttl", err) end
     end
 
+    -- Keyed on the docroot alone.  `source` is deliberately absent: this is the
+    -- only axis a per-address campaign cannot fragment.
+    if not miss_bypass and total_mode ~= "off" and total_limit > 0 then
+        total_slot, err = acquire(dict,
+            "dg:total:" .. scope, "tenant_total", total_limit, c, t)
+        if not total_slot then
+            local _, _, ttl = slot_settings(c)
+            for i = #slots, 1, -1 do decrement(dict, slots[i].key, ttl) end
+            ctx.dynamic_guard_degraded = true
+            log_dict_error("total_admit", err)
+            return true, false
+        end
+        slots[#slots + 1] = total_slot
+        if err then degraded = true; log_dict_error("total_ttl", err) end
+    end
+
     ctx.dynamic_guard_admitted = true
     ctx.dynamic_guard_released = false
     ctx.dynamic_guard_admit_at = t
@@ -1084,6 +1112,7 @@ function _M.admit(ctx)
     ctx.dynamic_guard_source = source
     ctx.dynamic_tenant_inflight = tenant_slot and tenant_slot.count or nil
     ctx.dynamic_server_inflight = server_slot and server_slot.count or nil
+    ctx.dynamic_total_inflight = total_slot and total_slot.count or nil
     if degraded then ctx.dynamic_guard_degraded = true end
 
     local causes, enforced = {}, {}
@@ -1096,6 +1125,9 @@ function _M.admit(ctx)
     end
     if server_slot and server_slot.count > server_limit then
         add("server_concurrency", server_mode)
+    end
+    if total_slot and total_slot.count > total_limit then
+        add("tenant_total_concurrency", total_mode)
     end
 
     -- Path-spray la state lien request dung chung source/docroot. Mot trang co
@@ -1204,6 +1236,13 @@ function _M.admit(ctx)
             local uri_spec = type(c.uri_integrity) == "table"
                 and c.uri_integrity or {}
             status = tonumber(uri_spec.status) or 400
+        end
+        -- Capacity, not blame: 503 says the backend is full, where 429 would
+        -- claim this caller sent too much.  At this threshold the pool is
+        -- already oversubscribed and clients are collecting 499s after tens of
+        -- seconds, so an immediate 503 is the better answer for them too.
+        if cause == "tenant_total_concurrency" then
+            status = tonumber(total_spec.status) or 503
         end
         return reject(ctx, c, cause, status)
     end
@@ -1891,6 +1930,8 @@ function _M.after(ctx)
                 ctx.dynamic_tenant_remaining = remaining
             elseif slot.axis == "server" then
                 ctx.dynamic_server_remaining = remaining
+            elseif slot.axis == "tenant_total" then
+                ctx.dynamic_total_remaining = remaining
             elseif slot.axis == "pressure_reserve" then
                 ctx.dynamic_pressure_reserve_remaining = remaining
             end

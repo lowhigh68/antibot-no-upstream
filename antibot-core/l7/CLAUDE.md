@@ -14,7 +14,7 @@ security signals and reject identities that already have a supported ban.
 |---|---|---|
 | `admission.lua` | Mandatory local fixed-bucket budgets: global, host, host-group, route-shard and IP. Reuses the existing `antibot_cache`; internal endpoint handlers call it directly. Returns 429 only, never writes reputation/ban. **Static MISS is charged to the `dynamic` budget, not `resource`** — it probes `document_root .. uri` on disk (cached, short TTL) because `try_files` sends a miss to `@static_backend` → Apache/PHP, which is dynamic load whatever the extension says |
 | `surge_guard.lua` | Lua-only per-host dynamic in-flight guard. `before()` rejects an already-full host early in enforce mode; `admit()` atomically acquires only after WAF/antibot allows the request; `after()` releases exactly once in log phase. Static hits, subrequests and local blocks do not consume slots. Shadow by default; `sgdur` vs `sgup` exposes slow-client/buffering overcount before enforcement |
-| `dynamic_guard.lua` | Generic docroot/source and server/source live concurrency, bounded distinct-path spray, query-mutation distribution telemetry (`qch`/`qcd` plus shadow-only `qcw`/`qcb`/`qcx`/`qcr`), coarse cumulative completed-work telemetry (`cwb`/`cwbn`/`cwbb`/`cwbwould`), resource/query-shape completed-work telemetry (`rwb`/`rwbn`/`rwbb`/`rwbu`/`rwbus`/`rwbwould`) and request-target integrity/pressure. Resource work is shadow-only by default and never uses the mixed pressure cohort. No CMS/endpoint/plugin patterns; all axes fail open |
+| `dynamic_guard.lua` | Generic docroot/source, server/source **and docroot-total** live concurrency, bounded distinct-path spray, query-mutation distribution telemetry (`qch`/`qcd` plus shadow-only `qcw`/`qcb`/`qcx`/`qcr`), coarse cumulative completed-work telemetry (`cwb`/`cwbn`/`cwbb`/`cwbwould`), resource/query-shape completed-work telemetry (`rwb`/`rwbn`/`rwbb`/`rwbu`/`rwbus`/`rwbwould`) and request-target integrity/pressure. Resource work is shadow-only by default and never uses the mixed pressure cohort. No CMS/endpoint/plugin patterns; all axes fail open |
 | `principal_churn.lua` | Generic temporary quarantine telemetry when one IP or IP+JA3 claims several canonical automation principals. Reverse-proxy edges are skipped; no score or durable ban; shadow by default |
 | `circuit_breaker.lua` | Per-host backend health gate. Learns **only** from requests that reached an upstream (`ngx.var.upstream_status`), and only from dynamic ones — so static hits keep being served while an unhealthy PHP path is open. Only hard failures (502/503/504) open the state machine; a slow 200 is recorded as `cbslowcand` but **never** sheds traffic. 503 + `Retry-After`, never a ban |
 | `init.lua` | Per-class Redis L7 orchestrator: `ban_store`, `rate.counter`, `adaptive_limit`, `burst_counter`, `burst_decision` |
@@ -36,7 +36,8 @@ security signals and reject identities that already have a supported ban.
 `resource_actual` (false = static miss, charged to the dynamic budget),
 `surge_state/mode/inflight/limit/use/remaining/would_reject/transition/degraded`,
 `surge_duration/upstream_time/sampled/slot_expired` (capacity telemetry, never reputation),
-`dynamic_guard_*`, `dynamic_tenant_*`, `dynamic_server_*`, `dynamic_path_*`,
+`dynamic_guard_*`, `dynamic_tenant_*`, `dynamic_server_*`, `dynamic_total_*`
+(tổng đồng thời theo docroot, không chia theo nguồn — `dgttn=`), `dynamic_path_*`,
 `query_churn_*` (`qch`/`qcd`), `dynamic_uri_*`, `dynamic_pressure_*`, `principal_churn_*` (generic capacity
 telemetry; never reputation),
 `circuit_state/mode/cause/would_reject/probe/probe_stale/no_sample/degraded`,
@@ -190,6 +191,32 @@ policy, not the hard-failure switch.
 - Ban grace `ban:age:<id>` TTL 24h — first-time ban hit doesn't escalate
 
 ## Update log
+- 2026-12-07 — **`dynamic_guard.lua` trục `tenant_total`: tổng request dynamic đang mở trên MỘT docroot, KHÔNG chia theo nguồn. Enforce ngay từ lần deploy đầu, cố ý không shadow trước.**
+  - **Lỗ:** `tenant_client` và `server_client` đều khoá theo `source_id(ctx) = digest(ctx.ip)`. Một đợt tấn công rải trên hàng nghìn địa chỉ, mỗi địa chỉ 1–2 request, **không bao giờ** chạm trần nào trong hai trục đó, trong khi vẫn chiếm trọn pool PHP. `endpoint_guard.server_inflight` chỉ đếm request thuộc 4 endpoint đã khai, nên cũng không thấy.
+  - **Đo 07-12-2026, `asiaprinting.net` (cloud186-126), cửa sổ 1 giờ:**
+
+    | trục | giá trị | bất thường? |
+    |---|---|---|
+    | req/s gộp | 0,87 | không |
+    | `score` | cụm chặt 7.5–8.4 | không — pageview hợp lệ |
+    | req/IP | 1,5 (2.095 IP / 1.403 dải /24) | — |
+    | `dgtn` / `dgsn` | 1/10 và 1/16 | **không trục nguồn nào thấy gì** |
+    | `epswh` cao nhất ghi được | 8/12 | lệch 10× so với thật |
+    | **đồng thời thật** | **đỉnh 86**, 609 giây ở mức 50–99 | **8,6× công suất** |
+    | `pm.max_children` | 10 | — |
+    | request trả 200 | **53 / 3.136** | site sập với khách thật |
+
+  - **`499` là triệu chứng, không phải nguyên nhân.** 2.356/3.136 lượt `499`, trong đó 1.145 kết thúc đúng 29 giây. Đã loại bỏ ba giả thuyết: không có `fastcgi_read_timeout`/`max_execution_time` nào ở mốc đó (`[B1]` rỗng); không phải client bỏ đi sớm (PHP chạy thật, có 4 lượt `504`); không phải request đắt (`$request_time` trung bình thấp trên các route khác). Đỉnh nhọn ở 29s là **độ dài hàng đợi** khi 10 process nhận ~14 yêu cầu đồng thời.
+  - **ENFORCE ngay, không shadow — và đây là phần đáng đọc nhất.** Repo đang có 41 `mode="shadow"` so với 18 `"enforce"`; một trục shadow mà điều kiện thoát không bao giờ đạt được (xem chính `endpoint_guard.wp_rest_tags_read.server_inflight`, rỗng *về mặt ngữ nghĩa* khi `emergency` bật) là mã ngủ vĩnh viễn. Ở đây khoảng cách giữa đỉnh thường (8) và đỉnh tấn công (86) là **10×**, nên ngưỡng không nằm trong vùng mờ mà thêm ngày đo sẽ thu hẹp. FP được chặn bằng **cấu trúc**, không bằng thời gian chờ:
+    1. `limit = 40` = 5× đỉnh thường; trình duyệt mở tối đa 6 kết nối/host nên một khách thật không thể tự đạt 40.
+    2. `tenant_capacity()` (dùng lại nguyên vẹn) nâng trần lên 64 cho phiên `verified` hoặc cookie host + `richness ≥ 0.5`.
+    3. Từ chối là **503 + Retry-After 5**, không ban, không điểm, không ghi `ip_risk` — ngưỡng sai không cộng dồn được.
+  - **Vì sao 503 chứ không 429:** 429 nói "anh gọi quá nhiều", mà ở trục này request bị từ chối **không phải** request gây ra tải — không có attribution. 503 nói đúng sự thật: backend hết chỗ. Và ở mức 40 đồng thời khách thật đang nhận `499` sau ~29 giây, nên 503 tức thì **tốt hơn cho chính họ** đồng thời giải phóng pool cho các request còn kịp hoàn thành.
+  - **`admit()` nhả cả ba slot TRƯỚC khi reject** (mẫu có sẵn): một request bị từ chối không chạm backend nên không được giữ chỗ. Thiếu bước này pool rò và docroot không bao giờ hồi phục.
+  - **Cột log `dgttn=<n>/<limit> dgttmode=`.** `-` nghĩa là trục không acquire (off, static miss, hoặc request chưa tới `admit`) — **không đọc thành 0**.
+  - **Test:** 19 assertion trong `l7_regression` dựng đúng hình dạng đo được (7 request, 7 IP khác nhau) và ghim rằng `dgtn`/`dgsn` phải ở 1 trong khi `dgttn` lên 7. Hai đột biến chủ đích đã xác nhận bộ test gác thật: thêm `source` vào khoá → `got=1 expected=7`; đổi status thành 429 → `got=429 expected=503`.
+  - **Giới hạn đã biết, cố ý:** đỉnh 86 đo bằng `$request_time`, vốn gồm cả thời gian client đọc chậm, nên nó là **trần trên** của chiếm dụng PHP thật. Operator đã quan sát trực tiếp và xác nhận hiện tượng, nên không thêm `$upstream_response_time` vào `log_format` (giữ nguyên cấu hình nginx). Trần 40 chọn cách xa cả hai biên nên sai số này không đổi kết luận.
+  - **KHÔNG sửa:** `pm.max_children`/`pm = ondemand` (file DA quản lý) và `DISABLE_WP_CRON` chưa bật trên site đó (`wp-cron.php` 245 lượt/70 phút từ `127.0.0.1`, tự tạo tải) — báo lỗ, operator quyết.
 - 2026-09-19 — **`ban_store.lua` Fix B là CODE CHẾT — cờ được đọc ở bước 6 nhưng ghi ở bước 10.** Cộng một nguyên nhân FP thứ hai, độc lập: `identity` gộp nhiều khách thật sau reverse proxy.
   - **Cơ chế lỗi thứ tự:** dòng 118 đọc `ctx.ip_shared`, nhưng cờ đó do `detection/ip_tour.lua:134` ghi. Trong `STEPS_COMMON` (xem `init.lua`) đường `ip_ban_check` là **bước 6**, `ip_tour` là **bước 10** ⇒ tại dòng 118 `ctx.ip_shared` LUÔN là `false` (giá trị khởi tạo `core/ctx/init.lua:86`). Nhánh "IP chia sẻ + `Accept: text/html` → phục vụ PoW thay vì seal 403" **chưa từng chạy một lần nào** kể từ 2026-07-21.
   - **Vòng tự khoá, chặt hơn ca Baidu:** request bị `banned_id` thoát ở bước 6 bằng `ngx.exit(403)` nên không bao giờ tới bước 10 ⇒ `iptour:ua:<ip>` **không bao giờ được PFADD** cho chính IP đang bị cấm ⇒ `uas=0` ⇒ `ip_shared=false` ⇒ không có lối thoát ⇒ vẫn bị cấm. **Một identity đã bị cấm thì vĩnh viễn không thể tích luỹ bằng chứng để được tha**, vì bằng chứng duy nhất cứu được nó lại thu thập ở bước nó không tới. Đo xác nhận: `PFCOUNT iptour:ua:<ip>` = **0** trên cả ba IP đỉnh bảng, cả hai máy.
