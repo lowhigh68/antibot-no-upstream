@@ -1091,12 +1091,40 @@ _M.dynamic_guard = {
     -- are receiving 499 after ~29s; an immediate 503 is strictly better for
     -- them and frees the pool for the requests that can still finish.
     tenant_total = {
-        mode  = "enforce",
+        -- SHADOW for now.  The structural FP argument above holds for the one
+        -- docroot that was measured, whose pool is 10 workers.  It does NOT
+        -- yet hold fleet-wide: `pm.max_children` is per-tenant on
+        -- DirectAdmin, so a flat 40 is ~5x ordinary peak on a 10-worker pool
+        -- but 10x on a 4-worker pool, admitting a queue that pool can never
+        -- drain.  `pool_multiple` below fixes the sizing; what is still
+        -- missing is the distribution of `dgttn` against `dgttpm` across the
+        -- fleet, which only this axis can produce.
+        --
+        -- EXPIRY 21-12-2026.  Promote to "enforce" when, over >=3 days on
+        -- >=3 machines: (a) every `dgttwould=true` window has `dgttpm` known
+        -- (`fpm_state=pool`), and (b) <1% of `dgttwould=true` rows carry
+        -- `ckn=true` with `rown>=0.5` -- the same first-party-evidence test
+        -- the endpoint brakes use.  If (b) fails, the ceiling is in real
+        -- traffic and `pool_multiple` must rise before any enforce.  Not met
+        -- by the deadline: drop the computation, keep the telemetry.
+        mode  = "shadow",
+        -- Upper bound when pool capacity cannot be read (no snapshot, stale,
+        -- `fpm_state ~= "pool"`, ambiguous DirectAdmin join).  Never silently
+        -- treat unknown capacity as a number -- fail open to this value.
         limit = 40,
+        -- Queue depth allowed per PHP-FPM worker, from `origin_guard`'s
+        -- published `pm.max_children` for THIS docroot.  Pool 10 -> 40,
+        -- pool 4 -> 16, pool 50 -> 200.  Above 1 on purpose: a slot is
+        -- released in log phase, so a slow client holds it after PHP has
+        -- finished, and a ceiling of exactly one slot per worker would
+        -- reject real traffic the pool could still serve.
+        pool_multiple = 4,
         -- Same evidence gate as `tenant_client`: a recognized cookie plus
         -- accumulated richness, or a pipeline-verified session.  Capacity
         -- priority, not a bypass -- `tenant_client` and `server_client` are
-        -- still acquired independently on the same request.
+        -- still acquired independently on the same request, and the pool
+        -- ceiling is applied AFTER this reserve so it cannot lift the limit
+        -- above the pool's real capacity.
         first_party_limit = 64,
         first_party_richness = 0.5,
         status = 503,

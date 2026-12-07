@@ -275,6 +275,29 @@ function _M.evaluate(ctx, inflight)
     return would
 end
 
+-- Published capacity of the PHP-FPM pool mapped to THIS docroot, or nil when
+-- the snapshot is missing, stale, or the DirectAdmin join was ambiguous.
+--
+-- This is the one number in the snapshot that is a fact about the machine
+-- rather than an observation about traffic: `pm.max_children` as the pool's
+-- own config declares it.  A caller may therefore use it to size a capacity
+-- ceiling, which is NOT the same as enforcing on `should_enforce()` -- that
+-- stays hard-false because live pressure has no attribution.  Returning nil
+-- rather than a default is deliberate: a caller must fall back to its own
+-- configured limit, never silently treat "unknown capacity" as a number.
+function _M.pool_capacity()
+    local c = conf()
+    if not c.enabled or c.mode == "off" then return nil end
+    local s = snapshot()
+    if not s then return nil end
+    -- `fpm_state` is three-valued; only "pool" means the active/max figures
+    -- belong to one identified pool.  "partial" and "ps_error" must not size
+    -- anything -- see `antibot-origin-snapshot.sh`.
+    if tostring(s.fpm_state) ~= "pool" then return nil end
+    if not s.fpm_max or s.fpm_max <= 0 then return nil end
+    return s.fpm_max
+end
+
 function _M.should_enforce()
     -- DirectAdmin isolates tenants in separate PHP-FPM pools.  This module's
     -- snapshot is diagnostic and must never become a cross-tenant 503 gate;

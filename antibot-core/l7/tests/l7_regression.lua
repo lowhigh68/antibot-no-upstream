@@ -2236,6 +2236,139 @@ eq(tt.fp_exit, false,
 cfg.dynamic_guard.tenant_total.mode = "shadow"
 fake_ngx.status = 200
 fake_ngx.header = {}
+
+-- Pool-derived ceiling.  A flat fleet-wide limit is wrong on DirectAdmin:
+-- `pm.max_children` is per tenant, so the same number is 5x ordinary peak on
+-- a 10-worker pool and 10x on a 4-worker one.  The ceiling is read from the
+-- external snapshot keyed by THIS docroot, and the whole point is that an
+-- unknown capacity must fall back to the configured limit rather than being
+-- treated as a number.
+tt.old_og = cfg.l7_origin_guard
+cfg.l7_origin_guard = {
+    enabled = true, mode = "shadow", stale_seconds = 30,
+    pressure_ratio = 0.85, host_share = 0.20,
+    fallback_host_limit = 20, min_host_inflight = 20,
+    shadow_min_host_inflight = 4,
+}
+cfg.dynamic_guard.tenant_total.pool_multiple = 2
+fake_ngx.shared.antibot_cache = Dict.new()
+clock = 3360
+fake_ngx.var.document_root = "/home/small/public_html"
+fake_ngx.var.server_name = "small.test"
+-- v2|ts|busy|max|fpm_active|fpm_max|safe|pool|state|pools|unk_a|unk_p|origin
+tt.snap = function(state, fpm_max)
+    return table.concat({
+        "v2", tostring(clock), "10", "2048", "1", tostring(fpm_max),
+        "8", "_usr_local_php74:small", state, "55", "0", "0", "apache-main",
+    }, "|")
+end
+fake_ngx.shared.antibot_cache:set(
+    "og:scope:" .. ngx.md5("/home/small/public_html"),
+    tt.snap("pool", 2))
+tt.pool_small = dgctx("203.0.113.50", "/dynamic")
+dynamic_guard.before(tt.pool_small); dynamic_guard.admit(tt.pool_small)
+eq(tt.pool_small.dynamic_total_pool_max, 2,
+   "doc duoc pm.max_children cua pool theo docroot")
+eq(tt.pool_small.dynamic_total_limit, 4,
+   "tran = max_children x pool_multiple, THAP hon limit cau hinh 6")
+-- A first-party session must not lift the limit back above the pool.
+tt.pool_fp = dgctx("203.0.113.51", "/dynamic")
+tt.pool_fp.verified = true
+dynamic_guard.before(tt.pool_fp); dynamic_guard.admit(tt.pool_fp)
+eq(tt.pool_fp.dynamic_total_limit, 4,
+   "tran pool ap SAU first_party_limit, reserve khong vuot qua pool")
+-- `fpm_state ~= "pool"` means the measurement did not identify one pool.
+-- It must not size anything: fall back to the configured limit.
+fake_ngx.shared.antibot_cache:set(
+    "og:scope:" .. ngx.md5("/home/small/public_html"),
+    tt.snap("partial", 2))
+tt.pool_partial = dgctx("203.0.113.52", "/dynamic")
+dynamic_guard.before(tt.pool_partial); dynamic_guard.admit(tt.pool_partial)
+eq(tt.pool_partial.dynamic_total_pool_max, nil,
+   "fpm_state=partial => cong suat KHONG XAC DINH, khong phai 0")
+eq(tt.pool_partial.dynamic_total_limit, 6,
+   "khong do duoc pool thi fail-open ve limit cau hinh")
+-- A stale snapshot is equally unusable.
+fake_ngx.shared.antibot_cache:set(
+    "og:scope:" .. ngx.md5("/home/small/public_html"),
+    table.concat({
+        "v2", tostring(clock - 600), "10", "2048", "1", "2",
+        "8", "_usr_local_php74:small", "pool", "55", "0", "0", "apache-main",
+    }, "|"))
+tt.pool_stale = dgctx("203.0.113.53", "/dynamic")
+dynamic_guard.before(tt.pool_stale); dynamic_guard.admit(tt.pool_stale)
+eq(tt.pool_stale.dynamic_total_pool_max, nil,
+   "snapshot qua han khong duoc dung de dat tran")
+eq(tt.pool_stale.dynamic_total_limit, 6, "qua han => fail-open")
+-- A pool larger than the configured limit must not RAISE it: `limit` is an
+-- upper bound, `pool_multiple` only ever tightens.
+fake_ngx.shared.antibot_cache:set(
+    "og:scope:" .. ngx.md5("/home/small/public_html"),
+    tt.snap("pool", 50))
+tt.pool_big = dgctx("203.0.113.54", "/dynamic")
+dynamic_guard.before(tt.pool_big); dynamic_guard.admit(tt.pool_big)
+eq(tt.pool_big.dynamic_total_pool_max, 50, "doc duoc pool lon")
+eq(tt.pool_big.dynamic_total_limit, 6,
+   "pool lon KHONG nang tran: limit cau hinh la tran tren")
+cfg.dynamic_guard.tenant_total.pool_multiple = nil
+cfg.l7_origin_guard = tt.old_og
+
+-- Isolation between docroots.  Without this case a global `dg:total` key --
+-- one tenant's load refusing another tenant's visitors -- would keep the
+-- suite green, which is the exact cross-tenant bleed origin_guard was
+-- stripped of enforcement for.
+fake_ngx.shared.antibot_cache = Dict.new()
+clock = 3400
+fake_ngx.var.document_root = "/home/ta/public_html"
+fake_ngx.var.server_name = "ta.test"
+for i = 1, 6 do
+    local item = dgctx("203.0.113.2" .. tostring(i), "/dynamic")
+    tt.iso_a = item
+    dynamic_guard.before(item); dynamic_guard.admit(item)
+end
+eq(tt.iso_a.dynamic_total_inflight, 6, "docroot A day 6 slot")
+fake_ngx.var.document_root = "/home/tb/public_html"
+fake_ngx.var.server_name = "tb.test"
+tt.iso_b = dgctx("203.0.113.30", "/dynamic")
+dynamic_guard.before(tt.iso_b)
+tt.iso_b_exit = select(2, dynamic_guard.admit(tt.iso_b))
+eq(tt.iso_b.dynamic_total_inflight, 1,
+   "docroot B bat dau lai tu 1, KHONG ke thua A")
+eq(tt.iso_b.dynamic_guard_would_reject, nil,
+   "tai cua A khong lam B thanh candidate")
+eq(tt.iso_b_exit, false, "khach cua B khong bi tai cua A chan")
+
+-- Slow client: the slot is released in log phase, so a long `request_time`
+-- with a short `upstream_response_time` keeps a slot after PHP has finished.
+-- That overcount is why `pool_multiple` is above 1 -- but it must not be able
+-- to leak the slot permanently.  `after()` releases on wall-clock duration,
+-- never on upstream time.
+fake_ngx.shared.antibot_cache = Dict.new()
+clock = 3500
+fake_ngx.var.document_root = "/home/slow/public_html"
+fake_ngx.var.server_name = "slow.test"
+tt.slow = dgctx("203.0.113.40", "/dynamic")
+dynamic_guard.before(tt.slow); dynamic_guard.admit(tt.slow)
+eq(tt.slow.dynamic_total_inflight, 1, "slow client giu dung mot slot")
+-- PHP finished in 0.05s; the client then spent 25s reading the response.
+fake_ngx.var.upstream_status = "200"
+fake_ngx.var.upstream_response_time = "0.050"
+clock = 3525
+dynamic_guard.after(tt.slow)
+eq(tt.slow.dynamic_total_remaining, 0,
+   "slot duoc nha du request_time dai hon upstream_response_time nhieu")
+eq(tt.slow.dynamic_guard_upstream_time, 0.05,
+   "upstream time ghi rieng, khong lan vao phep nha slot")
+ok((tonumber(tt.slow.dynamic_guard_duration) or 0) >= 25,
+   "duration do bang wall-clock, phoi bay phan overcount")
+tt.after_slow = dgctx("203.0.113.41", "/dynamic")
+dynamic_guard.before(tt.after_slow); dynamic_guard.admit(tt.after_slow)
+eq(tt.after_slow.dynamic_total_inflight, 1,
+   "khach sau khong ke thua slot cua client doc cham")
+dynamic_guard.after(tt.after_slow)
+fake_ngx.var.upstream_status = nil
+fake_ngx.var.upstream_response_time = nil
+
 fake_ngx.var.document_root = "/home/a/public_html"
 fake_ngx.var.server_name = "a.test"
 

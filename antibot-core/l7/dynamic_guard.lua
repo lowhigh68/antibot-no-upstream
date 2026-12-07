@@ -27,6 +27,10 @@ local resource_work_eval
 local cfg = require "antibot.core.config"
 local policy = require "antibot.core.policy"
 local decision = require "antibot.core.decision"
+-- Read-only: only `pool_capacity()` is used, for sizing a ceiling.  This does
+-- NOT make origin_guard an enforcement input -- `should_enforce()` is hard
+-- false and stays that way.
+local origin_guard = require "antibot.l7.origin_guard"
 
 local last_dict_error = 0
 
@@ -216,6 +220,34 @@ local function tenant_capacity(ctx, spec, base_limit)
     local reserve = math.max(math.floor(
         tonumber(spec.first_party_limit) or base_limit), 0)
     return math.max(base_limit, reserve)
+end
+
+-- Cap the docroot-total ceiling by this docroot's real PHP-FPM capacity.
+--
+-- A fleet-wide constant cannot be right here: DirectAdmin gives every tenant
+-- its own pool and `pm.max_children` varies per user.  A flat 40 is ~5x
+-- ordinary peak on a 10-worker pool, but on a 4-worker pool it is 10x and
+-- admits a queue the pool can never drain; the `first_party_limit` reserve
+-- makes that worse, since one legitimate session could hold more slots than
+-- the pool has workers.
+--
+-- `pool_multiple` is the queue depth allowed per worker.  Occupying a slot is
+-- not the same as occupying a worker -- the slot is released in log phase, so
+-- a slow client keeps it after PHP is done -- which is exactly why the
+-- multiple is above 1 rather than equal to it.
+--
+-- Unknown capacity (no snapshot, stale, `fpm_state ~= "pool"`, ambiguous DA
+-- join) returns the configured limit unchanged.  Failing open to the operator's
+-- number is correct: an unmeasured pool must not silently receive a tighter
+-- ceiling than the one that was reviewed.
+local function pool_ceiling(spec, limit)
+    local multiple = tonumber(spec.pool_multiple)
+    if not multiple or multiple <= 0 then return limit, nil end
+    local ok, capacity = pcall(origin_guard.pool_capacity)
+    if not ok or not capacity or capacity <= 0 then return limit, nil end
+    local ceiling = math.max(math.floor(capacity * multiple), 1)
+    if ceiling >= limit then return limit, capacity end
+    return ceiling, capacity
 end
 
 local function path_shard(uri, shards)
@@ -957,17 +989,27 @@ local function reject(ctx, c, cause, status)
     ctx.action = "throttled"
     ctx.action_reason = "dynamic_guard:" .. tostring(cause)
     local security = cause == "uri_integrity" or cause == "path_spray"
+    -- The cause names here are the ones `add()` emits, not the config key
+    -- names: `tenant_concurrency`, not `tenant_client`.  An earlier version
+    -- compared against the config keys, so every concurrency cause silently
+    -- fell through to "docroot" and lost the per-source distinction.
     local scope = cause == "resource_work_budget" and "resource"
         or (cause == "server_pressure" and "server"
-        or (cause == "server_client" and "server_ip"
-        or (cause == "tenant_client" and "docroot_ip" or "docroot")))
+        or (cause == "server_concurrency" and "server_ip"
+        or (cause == "tenant_concurrency" and "docroot_ip" or "docroot")))
+    -- `tenant_total_concurrency` belongs to the whole docroot, so its subject
+    -- is the docroot scope.  Falling through to `ctx.ip` would publish a
+    -- capacity decision about a site under the name of one address, and a
+    -- later consumer reading the ledger would count it as a per-IP verdict.
+    local subject = (cause == "resource_work_budget" and ctx.resource_work_id)
+        or (cause == "tenant_total_concurrency" and ctx.dynamic_guard_scope)
+        or ctx.dynamic_server_pressure_cohort_id
+        or ctx.endpoint_scope or ctx.ip
     decision.set(ctx, {
         kind = security and "security" or "capacity",
         source = "dynamic_guard", rule = cause,
         mode = "enforce", scope = scope,
-        subject = (cause == "resource_work_budget" and ctx.resource_work_id)
-            or ctx.dynamic_server_pressure_cohort_id
-            or ctx.endpoint_scope or ctx.ip,
+        subject = subject,
         upstream = false,
     })
     if status == 429 or status == 503 then
@@ -1041,6 +1083,14 @@ function _M.admit(ctx)
     local total_spec, total_mode, total_limit =
         axis_config(c, "tenant_total", 40)
     total_limit = tenant_capacity(ctx, total_spec, total_limit)
+    -- The pool ceiling is applied AFTER the first-party reserve, on purpose.
+    -- Applying it first would let the reserve lift the limit back above the
+    -- pool's real capacity, which is the case this cap exists to prevent: one
+    -- legitimate session must not be able to hold more slots than the pool has
+    -- workers.  Capacity priority still works below the ceiling.
+    local pool_capacity
+    total_limit, pool_capacity = pool_ceiling(total_spec, total_limit)
+    ctx.dynamic_total_pool_max = pool_capacity
     ctx.dynamic_guard_mode = tostring(c.mode or "shadow")
     ctx.dynamic_tenant_mode = tenant_mode
     ctx.dynamic_server_mode = server_mode

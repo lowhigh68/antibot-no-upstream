@@ -737,7 +737,7 @@ function _M.run(ctx)
     if ctx.dynamic_guard_scope then
         dynamic_guard_str = string.format(
             " dgmode=%s dgscope=%s dgtn=%s/%s dgsn=%s/%s" ..
-            " dgttn=%s/%s dgttmode=%s" ..
+            " dgttn=%s/%s dgttmode=%s dgttpm=%s" ..
             " dgwould=%s dgthr=%s dgcause=%s" ..
             " dgph=%s/%s dgpd=%s/%s dgpc=%s/%s dgpath=%s dguri=%s" ..
             " qch=%s qcd=%s qcw=%s qcb=%s qcx=%s qcr=%s" ..
@@ -769,6 +769,12 @@ function _M.run(ctx)
             tostring(ctx.dynamic_total_inflight or "-"),
             tostring(ctx.dynamic_total_limit or "-"),
             tostring(ctx.dynamic_total_mode or "-"),
+            -- `pm.max_children` of the pool mapped to this docroot, as the
+            -- external snapshot published it.  `-` means capacity is UNKNOWN
+            -- (no snapshot, stale, `fpm_state ~= "pool"`, ambiguous DA join)
+            -- and `dgttn`'s limit therefore came from the configured
+            -- fallback -- not that the pool has no workers.
+            tostring(ctx.dynamic_total_pool_max or "-"),
             tostring(ctx.dynamic_guard_would_reject or false),
             tostring(ctx.dynamic_guard_rejected or false),
             tostring(ctx.dynamic_guard_cause or "-"),
