@@ -222,32 +222,24 @@ local function tenant_capacity(ctx, spec, base_limit)
     return math.max(base_limit, reserve)
 end
 
--- Cap the docroot-total ceiling by this docroot's real PHP-FPM capacity.
+-- Publish this docroot's PHP-FPM capacity as TELEMETRY only.
 --
--- A fleet-wide constant cannot be right here: DirectAdmin gives every tenant
--- its own pool and `pm.max_children` varies per user.  A flat 40 is ~5x
--- ordinary peak on a 10-worker pool, but on a 4-worker pool it is 10x and
--- admits a queue the pool can never drain; the `first_party_limit` reserve
--- makes that worse, since one legitimate session could hold more slots than
--- the pool has workers.
+-- It deliberately does not size the ceiling.  `pm.max_children` is 10 for
+-- every host on this fleet, so deriving the limit from it changed nothing in
+-- the normal case while silently tightening below the reviewed number on any
+-- smaller pool -- and the tightening also erased the first-party reserve,
+-- turning a capacity-priority rule into a flat cap.  Sizing policy from a
+-- figure that is constant in practice buys no accuracy and hides the one case
+-- that matters inside a multiplication.
 --
--- `pool_multiple` is the queue depth allowed per worker.  Occupying a slot is
--- not the same as occupying a worker -- the slot is released in log phase, so
--- a slow client keeps it after PHP is done -- which is exactly why the
--- multiple is above 1 rather than equal to it.
---
--- Unknown capacity (no snapshot, stale, `fpm_state ~= "pool"`, ambiguous DA
--- join) returns the configured limit unchanged.  Failing open to the operator's
--- number is correct: an unmeasured pool must not silently receive a tighter
--- ceiling than the one that was reviewed.
-local function pool_ceiling(spec, limit)
-    local multiple = tonumber(spec.pool_multiple)
-    if not multiple or multiple <= 0 then return limit, nil end
+-- Logged as `dgttpm=` so the day a pool really differs, it appears in the log
+-- and the operator changes the number, rather than the code changing policy
+-- on its own with no data behind it.  nil = capacity unknown (no snapshot,
+-- stale, `fpm_state ~= "pool"`, ambiguous DirectAdmin join), never zero.
+local function pool_capacity()
     local ok, capacity = pcall(origin_guard.pool_capacity)
-    if not ok or not capacity or capacity <= 0 then return limit, nil end
-    local ceiling = math.max(math.floor(capacity * multiple), 1)
-    if ceiling >= limit then return limit, capacity end
-    return ceiling, capacity
+    if not ok or not capacity or capacity <= 0 then return nil end
+    return capacity
 end
 
 local function path_shard(uri, shards)
@@ -1083,14 +1075,8 @@ function _M.admit(ctx)
     local total_spec, total_mode, total_limit =
         axis_config(c, "tenant_total", 40)
     total_limit = tenant_capacity(ctx, total_spec, total_limit)
-    -- The pool ceiling is applied AFTER the first-party reserve, on purpose.
-    -- Applying it first would let the reserve lift the limit back above the
-    -- pool's real capacity, which is the case this cap exists to prevent: one
-    -- legitimate session must not be able to hold more slots than the pool has
-    -- workers.  Capacity priority still works below the ceiling.
-    local pool_capacity
-    total_limit, pool_capacity = pool_ceiling(total_spec, total_limit)
-    ctx.dynamic_total_pool_max = pool_capacity
+    -- Telemetry only -- it does not touch `total_limit`.  See `pool_capacity`.
+    ctx.dynamic_total_pool_max = pool_capacity()
     ctx.dynamic_guard_mode = tostring(c.mode or "shadow")
     ctx.dynamic_tenant_mode = tenant_mode
     ctx.dynamic_server_mode = server_mode

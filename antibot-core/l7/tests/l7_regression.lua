@@ -2237,12 +2237,12 @@ cfg.dynamic_guard.tenant_total.mode = "shadow"
 fake_ngx.status = 200
 fake_ngx.header = {}
 
--- Pool-derived ceiling.  A flat fleet-wide limit is wrong on DirectAdmin:
--- `pm.max_children` is per tenant, so the same number is 5x ordinary peak on
--- a 10-worker pool and 10x on a 4-worker one.  The ceiling is read from the
--- external snapshot keyed by THIS docroot, and the whole point is that an
--- unknown capacity must fall back to the configured limit rather than being
--- treated as a number.
+-- Pool capacity is TELEMETRY, not policy.  An earlier version derived the
+-- ceiling from `pm.max_children`, which on this fleet is 10 everywhere: it
+-- changed nothing in the normal case, silently tightened below the reviewed
+-- number on a smaller pool, AND erased the first-party reserve there, turning
+-- capacity priority into a flat cap.  These cases pin that `dgttpm` reports
+-- the pool while the configured limits stay in charge.
 tt.old_og = cfg.l7_origin_guard
 cfg.l7_origin_guard = {
     enabled = true, mode = "shadow", stale_seconds = 30,
@@ -2250,7 +2250,6 @@ cfg.l7_origin_guard = {
     fallback_host_limit = 20, min_host_inflight = 20,
     shadow_min_host_inflight = 4,
 }
-cfg.dynamic_guard.tenant_total.pool_multiple = 2
 fake_ngx.shared.antibot_cache = Dict.new()
 clock = 3360
 fake_ngx.var.document_root = "/home/small/public_html"
@@ -2269,16 +2268,19 @@ tt.pool_small = dgctx("203.0.113.50", "/dynamic")
 dynamic_guard.before(tt.pool_small); dynamic_guard.admit(tt.pool_small)
 eq(tt.pool_small.dynamic_total_pool_max, 2,
    "doc duoc pm.max_children cua pool theo docroot")
-eq(tt.pool_small.dynamic_total_limit, 4,
-   "tran = max_children x pool_multiple, THAP hon limit cau hinh 6")
--- A first-party session must not lift the limit back above the pool.
+eq(tt.pool_small.dynamic_total_limit, 6,
+   "pool nho KHONG tu ha tran: limit cau hinh van quyet dinh")
+-- The reserve must survive a small pool.  This is the case the removed
+-- derivation broke: it capped first-party down to the same flat number.
 tt.pool_fp = dgctx("203.0.113.51", "/dynamic")
 tt.pool_fp.verified = true
 dynamic_guard.before(tt.pool_fp); dynamic_guard.admit(tt.pool_fp)
-eq(tt.pool_fp.dynamic_total_limit, 4,
-   "tran pool ap SAU first_party_limit, reserve khong vuot qua pool")
--- `fpm_state ~= "pool"` means the measurement did not identify one pool.
--- It must not size anything: fall back to the configured limit.
+eq(tt.pool_fp.dynamic_total_limit, 8,
+   "first-party GIU duoc tran du tru du pool nho")
+eq(tt.pool_fp.dynamic_total_pool_max, 2,
+   "van bao cao pool that cho first-party")
+-- `fpm_state ~= "pool"` means the measurement identified no single pool: the
+-- column must say UNKNOWN, not zero, and must not disturb the limits.
 fake_ngx.shared.antibot_cache:set(
     "og:scope:" .. ngx.md5("/home/small/public_html"),
     tt.snap("partial", 2))
@@ -2286,9 +2288,8 @@ tt.pool_partial = dgctx("203.0.113.52", "/dynamic")
 dynamic_guard.before(tt.pool_partial); dynamic_guard.admit(tt.pool_partial)
 eq(tt.pool_partial.dynamic_total_pool_max, nil,
    "fpm_state=partial => cong suat KHONG XAC DINH, khong phai 0")
-eq(tt.pool_partial.dynamic_total_limit, 6,
-   "khong do duoc pool thi fail-open ve limit cau hinh")
--- A stale snapshot is equally unusable.
+eq(tt.pool_partial.dynamic_total_limit, 6, "tran khong doi")
+-- A stale snapshot is equally unusable as evidence.
 fake_ngx.shared.antibot_cache:set(
     "og:scope:" .. ngx.md5("/home/small/public_html"),
     table.concat({
@@ -2298,19 +2299,17 @@ fake_ngx.shared.antibot_cache:set(
 tt.pool_stale = dgctx("203.0.113.53", "/dynamic")
 dynamic_guard.before(tt.pool_stale); dynamic_guard.admit(tt.pool_stale)
 eq(tt.pool_stale.dynamic_total_pool_max, nil,
-   "snapshot qua han khong duoc dung de dat tran")
-eq(tt.pool_stale.dynamic_total_limit, 6, "qua han => fail-open")
--- A pool larger than the configured limit must not RAISE it: `limit` is an
--- upper bound, `pool_multiple` only ever tightens.
-fake_ngx.shared.antibot_cache:set(
-    "og:scope:" .. ngx.md5("/home/small/public_html"),
-    tt.snap("pool", 50))
-tt.pool_big = dgctx("203.0.113.54", "/dynamic")
-dynamic_guard.before(tt.pool_big); dynamic_guard.admit(tt.pool_big)
-eq(tt.pool_big.dynamic_total_pool_max, 50, "doc duoc pool lon")
-eq(tt.pool_big.dynamic_total_limit, 6,
-   "pool lon KHONG nang tran: limit cau hinh la tran tren")
-cfg.dynamic_guard.tenant_total.pool_multiple = nil
+   "snapshot qua han khong duoc bao cao nhu cong suat da biet")
+eq(tt.pool_stale.dynamic_total_limit, 6, "tran khong doi")
+-- No snapshot at all: the axis still works, the column is just unknown.
+fake_ngx.shared.antibot_cache:delete(
+    "og:scope:" .. ngx.md5("/home/small/public_html"))
+tt.pool_none = dgctx("203.0.113.55", "/dynamic")
+dynamic_guard.before(tt.pool_none); dynamic_guard.admit(tt.pool_none)
+eq(tt.pool_none.dynamic_total_pool_max, nil,
+   "khong co snapshot => khong xac dinh")
+eq(tt.pool_none.dynamic_total_limit, 6,
+   "truc van hoat dong binh thuong khi khong doc duoc pool")
 cfg.l7_origin_guard = tt.old_og
 
 -- Isolation between docroots.  Without this case a global `dg:total` key --
@@ -2338,11 +2337,14 @@ eq(tt.iso_b.dynamic_guard_would_reject, nil,
    "tai cua A khong lam B thanh candidate")
 eq(tt.iso_b_exit, false, "khach cua B khong bi tai cua A chan")
 
--- Slow client: the slot is released in log phase, so a long `request_time`
--- with a short `upstream_response_time` keeps a slot after PHP has finished.
--- That overcount is why `pool_multiple` is above 1 -- but it must not be able
--- to leak the slot permanently.  `after()` releases on wall-clock duration,
--- never on upstream time.
+-- Slow client.  What these cases prove is narrow, and saying more than that
+-- would overstate them: the slot is released when the REQUEST ends, and a
+-- long `request_time` against a short `upstream_response_time` does not leak
+-- it.  They do NOT remove the overcount itself -- release happens in log
+-- phase, so between PHP finishing and the client finishing its read, the slot
+-- is held by a request that occupies no worker.  That is a known limit of
+-- measuring occupancy this way, which the wide threshold absorbs; it is not a
+-- reason to delay enforcing.
 fake_ngx.shared.antibot_cache = Dict.new()
 clock = 3500
 fake_ngx.var.document_root = "/home/slow/public_html"

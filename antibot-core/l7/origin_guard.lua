@@ -280,11 +280,17 @@ end
 --
 -- This is the one number in the snapshot that is a fact about the machine
 -- rather than an observation about traffic: `pm.max_children` as the pool's
--- own config declares it.  A caller may therefore use it to size a capacity
--- ceiling, which is NOT the same as enforcing on `should_enforce()` -- that
--- stays hard-false because live pressure has no attribution.  Returning nil
--- rather than a default is deliberate: a caller must fall back to its own
--- configured limit, never silently treat "unknown capacity" as a number.
+-- own config declares it.  `dynamic_guard` publishes it as the `dgttpm=`
+-- column and deliberately does NOT size any limit from it -- on this fleet
+-- the value is 10 for every host, so deriving a threshold from it buys no
+-- accuracy and hides the exceptional pool inside a multiplication.  Its
+-- purpose is that when a pool really does differ, the operator sees it in the
+-- log and changes the number.
+--
+-- Returning nil rather than a default is deliberate: "capacity unknown" must
+-- never be reported as a quantity.  This is telemetry regardless; enforcing on
+-- live pressure remains impossible here because `should_enforce()` is hard
+-- false -- pressure has no attribution.
 function _M.pool_capacity()
     local c = conf()
     if not c.enabled or c.mode == "off" then return nil end

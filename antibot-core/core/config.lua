@@ -1091,44 +1091,47 @@ _M.dynamic_guard = {
     -- are receiving 499 after ~29s; an immediate 503 is strictly better for
     -- them and frees the pool for the requests that can still finish.
     tenant_total = {
-        -- SHADOW for now.  The structural FP argument above holds for the one
-        -- docroot that was measured, whose pool is 10 workers.  It does NOT
-        -- yet hold fleet-wide: `pm.max_children` is per-tenant on
-        -- DirectAdmin, so a flat 40 is ~5x ordinary peak on a 10-worker pool
-        -- but 10x on a 4-worker pool, admitting a queue that pool can never
-        -- drain.  `pool_multiple` below fixes the sizing; what is still
-        -- missing is the distribution of `dgttn` against `dgttpm` across the
-        -- fleet, which only this axis can produce.
+        -- ENFORCE from the first deploy.  A wide threshold now, adjusted if a
+        -- real FP appears, beats shadow across the fleet: every machine has a
+        -- different traffic mix, so there is no single peak to collect and no
+        -- amount of waiting produces one number that is "proven" everywhere.
+        -- A shadow axis whose exit condition requires agreement across ten
+        -- machines is an exit condition that never arrives.
         --
-        -- EXPIRY 21-12-2026.  Promote to "enforce" when, over >=3 days on
-        -- >=3 machines: (a) every `dgttwould=true` window has `dgttpm` known
-        -- (`fpm_state=pool`), and (b) <1% of `dgttwould=true` rows carry
-        -- `ckn=true` with `rown>=0.5` -- the same first-party-evidence test
-        -- the endpoint brakes use.  If (b) fails, the ceiling is in real
-        -- traffic and `pool_multiple` must rise before any enforce.  Not met
-        -- by the deadline: drop the computation, keep the telemetry.
-        mode  = "shadow",
-        -- Upper bound when pool capacity cannot be read (no snapshot, stale,
-        -- `fpm_state ~= "pool"`, ambiguous DirectAdmin join).  Never silently
-        -- treat unknown capacity as a number -- fail open to this value.
+        -- `pm.max_children` is 10 for every host on this fleet (DirectAdmin
+        -- standard layout, verified by the operator), so sizing the ceiling
+        -- from the pool was solving a problem that does not exist here -- and
+        -- it silently LOWERED the reviewed number on any pool below 10 while
+        -- removing the first-party reserve.  Removed; `dgttpm` keeps
+        -- publishing the pool figure as telemetry, so the day a pool differs
+        -- it shows up in the log instead of changing policy on its own.
+        mode  = "enforce",
+        -- 40 = 4x the pool.  A browser opens at most 6 connections per host,
+        -- so one real visitor cannot reach it; at 40 concurrent the pool is
+        -- already 4x oversubscribed and real clients are collecting 499s
+        -- after ~29s, so there is no good outcome left to protect.
         limit = 40,
-        -- Queue depth allowed per PHP-FPM worker, from `origin_guard`'s
-        -- published `pm.max_children` for THIS docroot.  Pool 10 -> 40,
-        -- pool 4 -> 16, pool 50 -> 200.  Above 1 on purpose: a slot is
-        -- released in log phase, so a slow client holds it after PHP has
-        -- finished, and a ceiling of exactly one slot per worker would
-        -- reject real traffic the pool could still serve.
-        pool_multiple = 4,
         -- Same evidence gate as `tenant_client`: a recognized cookie plus
         -- accumulated richness, or a pipeline-verified session.  Capacity
         -- priority, not a bypass -- `tenant_client` and `server_client` are
-        -- still acquired independently on the same request, and the pool
-        -- ceiling is applied AFTER this reserve so it cannot lift the limit
-        -- above the pool's real capacity.
+        -- still acquired independently on the same request.
         first_party_limit = 64,
         first_party_richness = 0.5,
         status = 503,
         retry_after = 5,
+        -- WATCH, not a shadow deadline: the axis is live, and these are the
+        -- columns that say whether 40 is too tight.  Read them with the names
+        -- the logger actually emits -- there is no `dgttwould` column, and an
+        -- earlier version of this comment asked for one, which would have
+        -- filtered to an empty set and read as "no false positives".
+        --   candidates : `dgcause=` contains `tenant_total_concurrency`
+        --   real blocks: `reason=dynamic_guard:tenant_total_concurrency`
+        --   occupancy  : `dgttn=<n>/<limit>`, pool figure in `dgttpm=`
+        -- A block carrying `ckn=true` with `rown>=0.5` is first-party
+        -- evidence -- the same test the endpoint brakes use -- and means the
+        -- ceiling is inside real traffic: RAISE `limit`/`first_party_limit`.
+        -- Do not switch the axis off; the distributed shape it catches is
+        -- invisible to every rate- and score-keyed layer.
     },
     path_spray = {
         mode           = "enforce",
