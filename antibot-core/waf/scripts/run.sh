@@ -160,6 +160,8 @@ lua_suite "$RESTY" "$HERE/routes_test.lua" || rc=1
 # duoc `run.sh`.
 echo
 echo "── l7 (admission + circuit breaker) ──────────────────"
+lua_suite "$RESTY" "${ANTIBOT_SRC}l7/tests/slots_contract.lua" || rc=1
+lua_suite "$RESTY" "${ANTIBOT_SRC}l7/tests/slots_consumers_contract.lua" || rc=1
 lua_suite "$RESTY" "${ANTIBOT_SRC}l7/tests/l7_regression.lua" || rc=1
 lua_suite "$RESTY" "${ANTIBOT_SRC}tests/origin_guard_contract.lua" || rc=1
 
