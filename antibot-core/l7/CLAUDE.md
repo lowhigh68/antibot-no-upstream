@@ -12,6 +12,7 @@ security signals and reject identities that already have a supported ban.
 
 | File | Role | Phase |
 |---|---|---|
+| `slots.lua` | Shared clock, dict lookup, atomic increment/decrement, deletion, bucket summation and upstream-time parsing. No policy/config imports or logging. Callers retain key namespaces, time-window defaults and request lifecycle |
 | `admission.lua` | Mandatory local fixed-bucket budgets: global, host, host-group, route-shard and IP. Reuses the existing `antibot_cache`; internal endpoint handlers call it directly. Returns 429 only, never writes reputation/ban. **Static MISS is charged to the `dynamic` budget, not `resource`** — it probes `document_root .. uri` on disk (cached, short TTL) because `try_files` sends a miss to `@static_backend` → Apache/PHP, which is dynamic load whatever the extension says |
 | `surge_guard.lua` | Lua-only per-host dynamic in-flight guard. `before()` rejects an already-full host early in enforce mode; `admit()` atomically acquires only after WAF/antibot allows the request; `after()` releases exactly once in log phase. Static hits, subrequests and local blocks do not consume slots. Shadow by default; `sgdur` vs `sgup` exposes slow-client/buffering overcount before enforcement |
 | `dynamic_guard.lua` | Generic docroot/source, server/source **and docroot-total** live concurrency, bounded distinct-path spray, query-mutation distribution telemetry (`qch`/`qcd` plus shadow-only `qcw`/`qcb`/`qcx`/`qcr`), coarse cumulative completed-work telemetry (`cwb`/`cwbn`/`cwbb`/`cwbwould`), resource/query-shape completed-work telemetry (`rwb`/`rwbn`/`rwbb`/`rwbu`/`rwbus`/`rwbwould`) and request-target integrity/pressure. Resource work is shadow-only by default and never uses the mixed pressure cohort. No CMS/endpoint/plugin patterns; all axes fail open |
@@ -193,6 +194,14 @@ policy, not the hard-failure switch.
 - Ban grace `ban:age:<id>` TTL 24h — first-time ban hit doesn't escalate
 
 ## Update log
+- 2026-12-08 - Shared slot mechanics extracted from endpoint/dynamic/operator/surge/principal guards. Migration commits preserve policy and return behavior; release-TTL error reporting is normalized separately afterwards.
+  - `increment(dict, key, delta, ttl)` has FOUR arguments. Three-argument module wrappers explicitly supply `delta=1`; dynamic work counters retain fractional deltas. Never alias a three-argument call directly to this signature.
+  - `total_inflight(dict, base, current_bucket, span, current_value, key_for_bucket)` receives the caller's horizon and key function. The atomic current increment is authoritative (including zero), so it is not reread.
+  - Keep `slot_settings`, `slot_key`, `conf`, and `log_dict_error` local: endpoint/dynamic/operator default to 30/180 seconds; surge defaults to 60/300 and owns the `sg:` prefix. Do not unify those defaults during helper cleanup.
+  - `dictionary()` returns a dict or an error. Prefixes, stats and rate-limited missing-dict logging belong to each consumer, never the shared library.
+  - A failed `expire()` AFTER decrement means the value already changed. Report degraded state without retrying the decrement; release hooks remain idempotent. Missing/expired counters remain `0, "not found"`.
+  - `slots_contract` tests mechanics; `slots_consumers_contract` runs all five real consumers in independent protected cases (or one via `SLOTS_CONSUMER`). It checks namespaces, original default TTLs, cross-bucket sums, release, and error handling.
+  - Optional offline mutation check: `bash waf/scripts/slots_mutation_test.sh`. Only disposable helper copies are mutated. Test-only `SLOTS_UNDER_TEST` overrides the library under test, never production loading. The consumer matrix excludes functions a module does not use; a failure in one consumer does not hide the others.
 - 2026-12-08 — **`dynamic_guard.lua` trục `auth_total`: tổng request dynamic đang mở trên BỀ MẶT AUTH của một docroot, KHÔNG chia theo nguồn. ENFORCE 12/24 ngay.**
   - **Lỗ:** `tenant_total` (40) đúng cho cả site nhưng quá rộng cho đường đăng nhập của nó. Mọi trục theo IP đều có sẵn và đều đọc bình thường: `rate.ip.auth_endpoint` là `short=30/long=180`, `rate_weight = 4.0` — không trục nào bắn, vì đợt tấn công đến với khoảng **một request mỗi địa chỉ**, cùng hình dạng đã ghi ở mục `tenant_total`.
   - **Đo 08-12-2026, `asiaprinting.net` (cloud186-126), 24h, 609.844 dòng nginx access log:**

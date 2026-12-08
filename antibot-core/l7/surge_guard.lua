@@ -200,10 +200,7 @@ local function increment(dict, key, ttl)
     return slot_helpers.increment(dict, key, 1, ttl)
 end
 
-local function decrement(dict, key, ttl)
-    local value, err, expire_err = slot_helpers.decrement(dict, key, ttl)
-    return value, err or expire_err
-end
+local decrement = slot_helpers.decrement
 
 local function transition(dict, ctx, c, host, old_state, new_state, count,
                           limit, t)

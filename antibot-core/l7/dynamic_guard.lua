@@ -41,7 +41,6 @@ end
 
 local now = slot_helpers.now
 
-local dictionary = slot_helpers.dictionary
 
 local function stat(name)
     local stats = ngx.shared and ngx.shared.antibot_stats
@@ -58,6 +57,12 @@ local function log_dict_error(where, err)
         ngx.log(ngx.ERR, "[dynamic_guard] shared-dict error at ", where,
             ": ", tostring(err or "unknown"), " (fail-open)")
     end
+end
+
+local function dictionary()
+    local dict, err = slot_helpers.dictionary()
+    if not dict then log_dict_error("dictionary", err) end
+    return dict
 end
 
 local function digest(value)

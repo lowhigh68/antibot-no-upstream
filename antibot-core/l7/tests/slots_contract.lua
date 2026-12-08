@@ -1,7 +1,7 @@
 -- Pure shared-dict mechanics. No policy or live Redis dependency.
 local src = assert(os.getenv("ANTIBOT_SRC"), "ANTIBOT_SRC required")
 if src:sub(-1) ~= "/" then src = src .. "/" end
-local slots = assert(loadfile(src .. "l7/slots.lua"))()
+local slots = assert(loadfile(os.getenv("SLOTS_UNDER_TEST") or src .. "l7/slots.lua"))()
 local pass, fail = 0, 0
 local function eq(actual, expected, name)
     if actual == expected then pass = pass + 1 else
@@ -70,11 +70,9 @@ v, err = slots.increment(d, "unit", 1, 20)
 eq(v, 2.125, "TTL failure still reports changed counter")
 eq(err, "expire denied", "increment TTL error")
 local before = d.increments
-local ttl_err
-v, err, ttl_err = slots.decrement(d, "unit", 20)
+v, err = slots.decrement(d, "unit", 20)
 eq(v, 1.125, "decrement changes counter before TTL failure")
-eq(err, nil, "migration preserves legacy second result")
-eq(ttl_err, "expire denied", "checked caller sees TTL failure")
+eq(err, "expire denied", "decrement reports TTL failure")
 eq(d.increments - before, 1, "TTL failure never retries decrement")
 d.expire_error = nil
 v, err = slots.decrement(d, "unit", 22)

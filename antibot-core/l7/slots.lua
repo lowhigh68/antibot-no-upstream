@@ -40,9 +40,8 @@ function _M.increment(dict, key, delta, ttl)
     return value
 end
 
--- During migration, TTL-refresh failures are separate from decrement errors:
--- legacy callers read two results, surge reads the third as well. The counter
--- has ALREADY changed when expire fails; never retry the decrement.
+-- The counter has ALREADY changed when expire fails. Return the changed
+-- value plus the error; callers must report degraded state, never retry.
 function _M.decrement(dict, key, ttl)
     local value, err = dict:incr(key, -1)
     if not value then
@@ -55,7 +54,7 @@ function _M.decrement(dict, key, ttl)
     end
     if dict.expire then
         local ok, expire_err = dict:expire(key, ttl)
-        if not ok then return value, nil, expire_err or "expire failed" end
+        if not ok then return value, expire_err or "expire failed" end
     end
     return value
 end

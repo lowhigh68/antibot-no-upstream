@@ -3,6 +3,9 @@ local src = assert(os.getenv("ANTIBOT_SRC"), "ANTIBOT_SRC required")
 if src:sub(-1) ~= "/" then src = src .. "/" end
 table.insert(package.loaders, 1, function(name)
     local rel = name:match("^antibot%.(.+)$")
+    if name == "antibot.l7.slots" and os.getenv("SLOTS_UNDER_TEST") then
+        return assert(loadfile(os.getenv("SLOTS_UNDER_TEST")))
+    end
     if rel then return loadfile(src .. rel:gsub("%.", "/") .. ".lua") end
 end)
 local md5 = ngx.md5
@@ -121,6 +124,7 @@ for _, name in ipairs({ "endpoint_guard", "dynamic_guard", "operator_concurrency
                 local nkey
                 for k in pairs(d.values) do if k:match(":n$") then nkey = k end end
                 eq(d.expiry[nkey], 59 + 62, name .. " default window TTL")
+                eq(nkey:match(":(%d+):n$"), "1", name .. " clock selects bucket")
             else
                 admit(a)
                 local akey = assert(slot(a), "no slot key")
@@ -139,30 +143,36 @@ for _, name in ipairs({ "endpoint_guard", "dynamic_guard", "operator_concurrency
                 eq(a[spec.up], 2.75, name .. " upstream parser maximum")
                 eq(d:get(akey), nil, name .. " empty slot removed")
                 local bkey = slot(b)
+                eq(bkey == akey, false, name .. " clock advances slot bucket")
                 guard.after(a)
                 eq(d:get(bkey), 1, name .. " release is idempotent")
                 guard.after(b)
                 eq(d:get(bkey), nil, name .. " last slot removed")
                 ngx.var.upstream_response_time = nil
 
-                -- A TTL refresh failure must never decrement twice. During
-                -- extraction only surge reports it; normalization is separate.
+                -- A TTL refresh failure must never decrement twice; every
+                -- live-slot consumer now reports the degraded meter.
                 local x, y = admit(context(3)), admit(context(4))
                 local xkey = slot(x)
                 d.expire_error = true
                 guard.after(x)
                 eq(d:get(xkey), 1, name .. " TTL failure decrements exactly once")
-                eq(x[spec.degraded] == true, name == "surge_guard",
-                   name .. " preserve release TTL reporting")
+                eq(x[spec.degraded], true, name .. " reports release TTL error")
                 guard.after(x)
                 eq(d:get(xkey), 1, name .. " failed TTL release stays idempotent")
                 d.expire_error = nil
                 guard.after(y)
             end
             ngx.shared = nil
+            clock = 180 -- previous release-TTL error was logged at second 61
+            local log_count = #logs
             local absent = context(9)
             admit(absent)
             eq(absent[spec.degraded], true, name .. " missing dict fails open visibly")
+            eq(#logs > log_count, true, name .. " missing dict emits local error")
+            local logged = #logs
+            admit(context(10))
+            eq(#logs, logged, name .. " repeated dict error is rate limited")
         end)
         if not success then
             fail = fail + 1
