@@ -7,6 +7,7 @@
 -- particular IP/identity is malicious.
 
 local _M  = {}
+local slot_helpers = require "antibot.l7.slots"
 local cfg = require "antibot.core.config"
 local policy = require "antibot.core.policy"
 local decision = require "antibot.core.decision"
@@ -17,13 +18,9 @@ local function conf(ctx)
     return policy.section(ctx, "endpoint_guard", cfg.endpoint_guard or {})
 end
 
-local function now()
-    return ngx.now and ngx.now() or ngx.time()
-end
+local now = slot_helpers.now
 
-local function dictionary()
-    return ngx.shared and ngx.shared.antibot_cache
-end
+local dictionary = slot_helpers.dictionary
 
 local function log_dict_error(where, err)
     local stats = ngx.shared and ngx.shared.antibot_stats
@@ -40,45 +37,13 @@ local function log_dict_error(where, err)
     end
 end
 
-local function delete_key(dict, key)
-    if dict.delete then return dict:delete(key) end
-    return dict:set(key, nil)
-end
+local delete_key = slot_helpers.delete_key
 
 local function increment(dict, key, ttl)
-    local value, err = dict:incr(key, 1)
-    if not value then
-        if err ~= "not found" then return nil, err end
-        local added, add_err = dict:add(key, 1, ttl)
-        if added then
-            value = 1
-        elseif add_err == "exists" then
-            value, err = dict:incr(key, 1)
-            if not value then return nil, err end
-        else
-            return nil, add_err
-        end
-    end
-    if dict.expire then
-        local ok, expire_err = dict:expire(key, ttl)
-        if not ok then return value, expire_err or "expire failed" end
-    end
-    return value
+    return slot_helpers.increment(dict, key, 1, ttl)
 end
 
-local function decrement(dict, key, ttl)
-    local value, err = dict:incr(key, -1)
-    if not value then
-        if err == "not found" then return 0, "not found" end
-        return nil, err
-    end
-    if value <= 0 then
-        delete_key(dict, key)
-        return 0
-    end
-    if dict.expire then dict:expire(key, ttl) end
-    return value
-end
+local decrement = slot_helpers.decrement
 
 local function endpoint_spec(ctx)
     local c = conf(ctx)
@@ -322,16 +287,8 @@ end
 
 local function total_inflight(dict, base, c, t, current_value)
     local seconds, span = slot_settings(c)
-    local current = math.floor(t / seconds)
-    local total = 0
-    for bucket = current - span + 1, current do
-        if bucket == current and current_value ~= nil then
-            total = total + current_value
-        else
-            total = total + (tonumber(dict:get(slot_key(base, bucket))) or 0)
-        end
-    end
-    return total
+    return slot_helpers.total_inflight(dict, base, math.floor(t / seconds),
+        span, current_value, slot_key)
 end
 
 local function modes(spec)
@@ -662,15 +619,7 @@ function _M.admit(ctx)
     return true, false
 end
 
-local function max_upstream_time(raw)
-    if not raw or raw == "" or raw == "-" then return nil end
-    local maximum
-    for token in tostring(raw):gmatch("%d+%.?%d*") do
-        local value = tonumber(token)
-        if value and (not maximum or value > maximum) then maximum = value end
-    end
-    return maximum
-end
+local max_upstream_time = slot_helpers.max_upstream_time
 
 function _M.after(ctx)
     if not ctx or not ctx.endpoint_id then return end
