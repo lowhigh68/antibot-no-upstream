@@ -43,6 +43,11 @@ None at init phase — first module to run.
 - Adding a verified good bot → extend `goodbot.json` and, only when static infrastructure proof exists, `core/goodbot_registry.lua`; the behavioral matrix must parse every JSON name
 
 ## Update log
+- 2026-12-08 — **`req_classifier.lua`: thêm `ctx.auth_surface` — bề mặt PHANH TẢI, rộng hơn `req_class == "auth_endpoint"` một cách có chủ đích.**
+  - `is_auth_endpoint` gác `method ~= "POST"` vì chỉ POST mới mang được một lần thử mật khẩu. **Đúng cho chấm điểm, sai cho phanh tải:** `GET /wp-login.php` dựng cùng cái form qua cùng một PHP worker và giữ cùng một slot pool. Đo 08-12-2026 trên `asiaprinting.net` (cloud186-126): 49.867 lượt/24h trên bề mặt này, 31.272 giây upstream, trong khi `rate.ip.auth_endpoint` (`short=30`, `rate_weight=4.0`) và mọi trục khoá theo IP đều đọc `1/30` — đợt tấn công đến với khoảng một request mỗi địa chỉ.
+  - Cờ chỉ dùng bằng chứng **đường dẫn**: `has_auth_keyword_in_path` + `matches_legacy_path`. **Không đọc body** — một dấu hiệu credential trong body có nghĩa cho phán quyết POST, nhưng đọc body để quyết định một cái phanh thì chính cái phanh thành thứ đắt đỏ.
+  - **`ctx.req_class` KHÔNG đổi.** Nó vẫn chỉ-POST, nên `score_multiplier`, `rate_weight` và mọi tầng đọc class đều không bị ripple. Cờ mới chỉ có một người đọc: `l7/dynamic_guard.lua` trục `auth_total`.
+  - Ranh giới từ khoá là thứ phải giữ: `path_component_matches_kw` khớp theo `[-_.]`, nên `/author/linh/` (1.599 lượt/24h trên docroot đo được) **không** thành bề mặt auth. Có test ghim; đột biến bỏ ranh giới làm nó hỏng.
 - 2026-11-18 — **Origin proof thay thế inventory host Cloudflare thủ công.**
   `core/proxy_origin.lua` vẫn bắt buộc TCP peer thuộc CIDR đã compile, nhưng
   Cloudflare chỉ được khôi phục `CF-Connecting-IP` khi có thêm

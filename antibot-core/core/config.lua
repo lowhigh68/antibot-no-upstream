@@ -1133,6 +1133,65 @@ _M.dynamic_guard = {
         -- Do not switch the axis off; the distributed shape it catches is
         -- invisible to every rate- and score-keyed layer.
     },
+    auth_total = {
+        -- Total live dynamic requests on ONE docroot's AUTH SURFACE, keyed on
+        -- the docroot alone.  A strict subset of `tenant_total`: everything
+        -- counted here also holds a `dg:total` slot, so the two compose.
+        --
+        -- Why a second, tighter axis.  Measured 08-12-2026 on cloud186-126,
+        -- asiaprinting.net, 24h of nginx access log (609,844 rows):
+        --   /wp-login.php             49,867 req   31,272 upstream-seconds
+        --   /wp-admin/admin-ajax.php   9,779 req   18,984 s  (1.94 s/req)
+        --   /wp-admin/index.php        8,683 req    8,678 s
+        -- and across the whole docroot 783,657 upstream-seconds in 24h = 9.07
+        -- pool-seconds per second against `pm.max_children = 10`, i.e. 91% of
+        -- the pool consumed by BASELINE traffic.  The login surface alone is
+        -- ~4% of that while serving no legitimate purpose at that volume.
+        --
+        -- Every IP-keyed axis read normal throughout: `rate.ip.auth_endpoint`
+        -- is short=30/long=180 and `rate_weight` is 4.0, yet nothing fired --
+        -- the campaign arrived at roughly one request per address, the same
+        -- shape documented on `tenant_total`.  A sum is the only thing a
+        -- per-address campaign cannot fragment.
+        --
+        -- ENFORCE from the first deploy, wide rather than exact, per the
+        -- operating decision of 07-12-2026.  There is no fleet-wide "correct"
+        -- login concurrency to collect, and a shadow axis whose exit condition
+        -- needs agreement across ten machines never exits.
+        mode  = "enforce",
+        -- 12 covers roughly six admins working simultaneously at two parallel
+        -- requests each.  `/wp-admin/` is on `AUTH_LEGACY_PATHS`, so real
+        -- admin heartbeat/AJAX traffic lands on this axis and the ceiling must
+        -- hold it: measured 1.94 s/req on admin-ajax means 12 slots sustain
+        -- about 6 req/s of genuine admin work.  A browser opens at most 6
+        -- connections per host, so one person cannot approach this alone.
+        limit = 12,
+        -- Reserve for callers with first-party evidence -- `ckn=true` plus
+        -- `rown >= 0.5`, the same test the endpoint brakes use.  A logged-in
+        -- administrator has both; a credential-stuffing run has neither,
+        -- because it has never completed a login.  This is what keeps the
+        -- tight ceiling safe: the population it is aimed at cannot reach 24.
+        first_party_limit = 24,
+        first_party_richness = 0.5,
+        -- Capacity, not blame -- and deliberately not 401/403: no credential
+        -- was examined.  503 says the login surface is saturated.
+        status = 503,
+        retry_after = 5,
+        -- WATCH, not a shadow deadline.  Columns the logger really emits
+        -- (verified in `async/logger.lua`, not assumed):
+        --   candidates : `dgcause=` contains `auth_total_concurrency`
+        --   real blocks: `reason=dynamic_guard:auth_total_concurrency`
+        --   occupancy  : `dgatn=<n>/<limit>`, surface flag in `dgatsurf=`
+        -- A block carrying `ckn=true` with `rown>=0.5` is a real administrator
+        -- meeting the ceiling: RAISE `limit`/`first_party_limit`.  Do not
+        -- switch the axis off -- the distributed shape it catches is invisible
+        -- to every rate- and score-keyed layer, which is exactly how 49,867
+        -- requests crossed this surface without one of them firing.
+        --
+        -- `dgatsurf=true` with `dgatn=-` means the request was on the auth
+        -- surface but acquired no slot: either `mode="off"`, or a static MISS
+        -- bypass.  It does NOT mean the axis is broken.
+    },
     path_spray = {
         mode           = "enforce",
         -- Path diversity has different meanings by request semantics.  A page

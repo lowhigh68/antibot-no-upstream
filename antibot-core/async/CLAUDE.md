@@ -58,6 +58,8 @@ log_by_lua_block { antibot.log() }
 
 ## Update log
 
+- 2026-12-08 — **`logger.lua`: thêm `dgatn=` `dgatmode=` `dgatsurf=`** (trục `dynamic_guard.auth_total`). `dgatn=<n>/<limit>` là chiếm dụng bề mặt auth trên docroot; `dgatsurf=` là **cột riêng, không gộp**: `true` + `dgatn=-` nghĩa là request ở TRÊN bề mặt nhưng không lấy slot (trục `off`, hoặc static MISS bypass), `false` là ca thường — request chưa từng chạm đường auth nên không có slot nào để báo. Gộp hai cột sẽ làm "không ở trên bề mặt" và "ở trên, đo được 0" thành cùng một chuỗi, đúng lỗi `nil`-thành-0 mà file này đã trả giá hai lần (`rown=`, `ckn=`). Kiểm số tham số `string.format` bằng cách **chạy thật** khối định dạng, không bằng đếm `%s` (chú thích cũng chứa `%s`): bỏ một tham số cho `bad argument #107 to 'format'`.
+
 - 2026-10-21 — Documentation reconciled with the live hot path: removed the
   deleted adaptive-weight writer, documented batching, intel reporter,
   WAF logger and incremental Redis memory guard. Logger now exports the

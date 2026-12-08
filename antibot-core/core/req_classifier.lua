@@ -484,6 +484,23 @@ local function classify(ctx, allow_body)
     -- amplified mult 1.5. Đặt sớm để mọi auth POST đi đúng class
     -- bất kể content-type. Generic patterns cover WP/Joomla/Drupal/
     -- Magento/OAuth/2FA — xem AUTH_PATH_PATTERNS ở đầu file.
+    -- Load-brake surface, deliberately WIDER than the scoring class below.
+    -- `is_auth_endpoint` gates on POST because only a POST can carry a
+    -- credential attempt -- correct for SCORING.  It is wrong for a load
+    -- brake: `GET /wp-login.php` renders the same form through the same PHP
+    -- worker and holds the same pool slot.  Measured 08-12-2026 on
+    -- cloud186-126: 49,867 requests in 24h across this surface on one
+    -- docroot, 31,272 upstream-seconds, spread over so many addresses that
+    -- every IP-keyed axis still read `1/30`.
+    --
+    -- Path evidence only -- no body scan.  A credential marker in a body is
+    -- meaningful for a POST verdict, but reading a body to decide a brake
+    -- would make the brake itself the expensive thing.  `ctx.req_class` stays
+    -- POST-only, so no score, multiplier or rate weight changes here.
+    local low_auth_uri = uri:lower()
+    ctx.auth_surface = (has_auth_keyword_in_path(low_auth_uri)
+        or matches_legacy_path(low_auth_uri)) and true or false
+
     local is_auth, auth_prov, auth_legacy =
         is_auth_endpoint(method, uri, args, ct, allow_body)
     if is_auth then

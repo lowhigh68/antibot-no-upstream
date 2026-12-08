@@ -989,12 +989,14 @@ local function reject(ctx, c, cause, status)
         or (cause == "server_pressure" and "server"
         or (cause == "server_concurrency" and "server_ip"
         or (cause == "tenant_concurrency" and "docroot_ip" or "docroot")))
-    -- `tenant_total_concurrency` belongs to the whole docroot, so its subject
-    -- is the docroot scope.  Falling through to `ctx.ip` would publish a
-    -- capacity decision about a site under the name of one address, and a
-    -- later consumer reading the ledger would count it as a per-IP verdict.
+    -- `tenant_total_concurrency` and `auth_total_concurrency` both belong to
+    -- the whole docroot, so their subject is the docroot scope.  Falling
+    -- through to `ctx.ip` would publish a capacity decision about a site under
+    -- the name of one address, and a later consumer reading the ledger would
+    -- count it as a per-IP verdict.
     local subject = (cause == "resource_work_budget" and ctx.resource_work_id)
-        or (cause == "tenant_total_concurrency" and ctx.dynamic_guard_scope)
+        or ((cause == "tenant_total_concurrency"
+             or cause == "auth_total_concurrency") and ctx.dynamic_guard_scope)
         or ctx.dynamic_server_pressure_cohort_id
         or ctx.endpoint_scope or ctx.ip
     decision.set(ctx, {
@@ -1013,6 +1015,10 @@ local function reject(ctx, c, cause, status)
         if cause == "tenant_total_concurrency"
            and type(c.tenant_total) == "table" then
             retry_after = c.tenant_total.retry_after or retry_after
+        end
+        if cause == "auth_total_concurrency"
+           and type(c.auth_total) == "table" then
+            retry_after = c.auth_total.retry_after or retry_after
         end
         ngx.header["Retry-After"] = tostring(retry_after)
     end
@@ -1077,6 +1083,24 @@ function _M.admit(ctx)
     total_limit = tenant_capacity(ctx, total_spec, total_limit)
     -- Telemetry only -- it does not touch `total_limit`.  See `pool_capacity`.
     ctx.dynamic_total_pool_max = pool_capacity()
+    -- Auth surface on this docroot, independent of who is calling.  A strict
+    -- subset of `tenant_total`: every request counted here also holds a
+    -- `dg:total` slot, so the two ceilings compose rather than compete.
+    --
+    -- It exists because `tenant_total` sized for a whole site (40) is far too
+    -- loose for its login surface.  Measured 08-12-2026 on cloud186-126:
+    -- 49,867 requests in 24h over this surface on one docroot, 31,272
+    -- upstream-seconds, while `rate.ip.auth_endpoint` (short=30) and every
+    -- other IP-keyed axis read `1/30` -- the campaign arrived at roughly one
+    -- request per address, exactly the shape that defeats a source key.
+    --
+    -- `ctx.auth_surface` comes from `req_classifier` and is WIDER than
+    -- `req_class == "auth_endpoint"`: it drops the POST gate, because a GET
+    -- that renders a login form occupies the same PHP worker.  Scoring is
+    -- untouched.
+    local auth_spec, auth_mode, auth_limit =
+        axis_config(c, "auth_total", 12)
+    auth_limit = tenant_capacity(ctx, auth_spec, auth_limit)
     ctx.dynamic_guard_mode = tostring(c.mode or "shadow")
     ctx.dynamic_tenant_mode = tenant_mode
     ctx.dynamic_server_mode = server_mode
@@ -1084,6 +1108,9 @@ function _M.admit(ctx)
     ctx.dynamic_tenant_limit = tenant_limit
     ctx.dynamic_server_limit = server_limit
     ctx.dynamic_total_limit = total_limit
+    ctx.dynamic_auth_mode = auth_mode
+    ctx.dynamic_auth_limit = auth_limit
+    ctx.dynamic_auth_surface = ctx.auth_surface == true
 
     -- Khong acquire vao pool co quyen enforce neu request sap internal-redirect
     -- qua `@static_backend`. Ngoai nguy co mat `ngx.ctx`/duong release, ngay ca
@@ -1096,7 +1123,7 @@ function _M.admit(ctx)
 
     local slots = {}
     local degraded = false
-    local tenant_slot, server_slot, total_slot, err
+    local tenant_slot, server_slot, total_slot, auth_slot, err
     if not miss_bypass and tenant_mode ~= "off" and tenant_limit > 0 then
         tenant_slot, err = acquire(dict,
             "dg:tenant:" .. scope .. ":" .. source,
@@ -1141,6 +1168,29 @@ function _M.admit(ctx)
         if err then degraded = true; log_dict_error("total_ttl", err) end
     end
 
+    -- Keyed on the docroot alone, like `dg:total`.  `source` is deliberately
+    -- absent -- that is the whole point: a per-address campaign fragments
+    -- every source key but cannot fragment a sum.
+    --
+    -- Gated on `ctx.auth_surface`, so a docroot with no auth traffic never
+    -- creates this key.  Ordering after `dg:total` keeps the rollback loop
+    -- below correct: `slots` is unwound in reverse, so a failure here releases
+    -- the three slots already held.
+    if not miss_bypass and auth_mode ~= "off" and auth_limit > 0
+       and ctx.auth_surface == true then
+        auth_slot, err = acquire(dict,
+            "dg:auth:" .. scope, "auth_total", auth_limit, c, t)
+        if not auth_slot then
+            local _, _, ttl = slot_settings(c)
+            for i = #slots, 1, -1 do decrement(dict, slots[i].key, ttl) end
+            ctx.dynamic_guard_degraded = true
+            log_dict_error("auth_admit", err)
+            return true, false
+        end
+        slots[#slots + 1] = auth_slot
+        if err then degraded = true; log_dict_error("auth_ttl", err) end
+    end
+
     ctx.dynamic_guard_admitted = true
     ctx.dynamic_guard_released = false
     ctx.dynamic_guard_admit_at = t
@@ -1149,6 +1199,7 @@ function _M.admit(ctx)
     ctx.dynamic_tenant_inflight = tenant_slot and tenant_slot.count or nil
     ctx.dynamic_server_inflight = server_slot and server_slot.count or nil
     ctx.dynamic_total_inflight = total_slot and total_slot.count or nil
+    ctx.dynamic_auth_inflight = auth_slot and auth_slot.count or nil
     if degraded then ctx.dynamic_guard_degraded = true end
 
     local causes, enforced = {}, {}
@@ -1164,6 +1215,9 @@ function _M.admit(ctx)
     end
     if total_slot and total_slot.count > total_limit then
         add("tenant_total_concurrency", total_mode)
+    end
+    if auth_slot and auth_slot.count > auth_limit then
+        add("auth_total_concurrency", auth_mode)
     end
 
     -- Path-spray la state lien request dung chung source/docroot. Mot trang co
@@ -1279,6 +1333,12 @@ function _M.admit(ctx)
         -- seconds, so an immediate 503 is the better answer for them too.
         if cause == "tenant_total_concurrency" then
             status = tonumber(total_spec.status) or 503
+        end
+        -- Same reasoning as the axis above, and deliberately NOT 401/403: the
+        -- caller's credentials were never examined.  A 503 here says the login
+        -- surface is saturated, which is what actually happened.
+        if cause == "auth_total_concurrency" then
+            status = tonumber(auth_spec.status) or 503
         end
         return reject(ctx, c, cause, status)
     end
@@ -1968,6 +2028,8 @@ function _M.after(ctx)
                 ctx.dynamic_server_remaining = remaining
             elseif slot.axis == "tenant_total" then
                 ctx.dynamic_total_remaining = remaining
+            elseif slot.axis == "auth_total" then
+                ctx.dynamic_auth_remaining = remaining
             elseif slot.axis == "pressure_reserve" then
                 ctx.dynamic_pressure_reserve_remaining = remaining
             end

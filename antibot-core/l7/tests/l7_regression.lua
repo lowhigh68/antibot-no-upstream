@@ -2057,6 +2057,15 @@ cfg.dynamic_guard = {
         first_party_limit = 8, first_party_richness = 0.5,
         status = 503, retry_after = 5,
     },
+    -- Auth surface subset.  Limit 3 sits BELOW `tenant_total` (6) on purpose:
+    -- that ordering is the whole point of a second axis, and a case below
+    -- proves the tighter one fires first.  Retry-After differs from
+    -- `tenant_total` so a test can tell which axis answered.
+    auth_total = {
+        mode = "shadow", limit = 3,
+        first_party_limit = 5, first_party_richness = 0.5,
+        status = 503, retry_after = 7,
+    },
     path_spray = {
         mode = "shadow", window = 10, shards = 16,
         min_hits = 3, min_paths = 3, min_costly = 1,
@@ -2370,6 +2379,146 @@ eq(tt.after_slow.dynamic_total_inflight, 1,
 dynamic_guard.after(tt.after_slow)
 fake_ngx.var.upstream_status = nil
 fake_ngx.var.upstream_response_time = nil
+
+-- Auth surface.  Measured 08-12-2026 on cloud186-126, asiaprinting.net:
+-- 49,867 requests in 24h over this surface on ONE docroot, 31,272
+-- upstream-seconds, while `rate.ip.auth_endpoint` (short=30) and every other
+-- IP-keyed axis read `1/30` -- one request per address, the shape that
+-- defeats a source key.  `ctx.auth_surface` comes from `req_classifier` and
+-- drops the POST gate `req_class` keeps, because a GET that renders a login
+-- form occupies the same PHP worker.
+fake_ngx.shared.antibot_cache = Dict.new()
+clock = 3600
+fake_ngx.var.document_root = "/home/auth/public_html"
+fake_ngx.var.server_name = "auth.test"
+fake_ngx.var.uri = "/dynamic"
+for i = 1, 4 do
+    local item = dgctx("203.0.113.6" .. tostring(i), "/dynamic")
+    item.auth_surface = true
+    tt.au = item
+    dynamic_guard.before(item); dynamic_guard.admit(item)
+end
+eq(tt.au.dynamic_tenant_inflight, 1,
+   "moi IP mot request: truc tenant_client KHONG thay gi")
+eq(tt.au.dynamic_auth_inflight, 4,
+   "truc auth_total dem TONG tren docroot, khong chia theo IP")
+eq(tt.au.dynamic_auth_limit, 3, "tran auth doc tu cau hinh")
+eq(tt.au.dynamic_auth_surface, true, "co ghi nhan request nam tren be mat auth")
+ok(tostring(tt.au.dynamic_guard_cause):find(
+    "auth_total_concurrency", 1, true) ~= nil,
+   "vuot tran auth sinh cause rieng")
+-- The tighter axis must answer first.  At 4 live requests `tenant_total` (6)
+-- is NOT exceeded, so only `auth_total` may raise a cause: if this assertion
+-- fails the two axes have been collapsed into one.
+ok(tostring(tt.au.dynamic_guard_cause):find(
+    "tenant_total_concurrency", 1, true) == nil,
+   "duoi tran tenant_total thi chi truc auth len tieng")
+eq(tt.au.dynamic_total_inflight, 4,
+   "request auth VAN giu mot slot tenant_total: hai truc cong nhau")
+for i = 1, 4 do
+    local item = dgctx("203.0.113.6" .. tostring(i), "/dynamic")
+    item.auth_surface = true
+end
+
+-- A request OFF the auth surface must not create or touch the key.  Without
+-- this case, dropping the `ctx.auth_surface` gate would keep the suite green
+-- while every request on the site competed for 3 slots.
+fake_ngx.shared.antibot_cache = Dict.new()
+clock = 3620
+tt.plain = dgctx("203.0.113.70", "/dynamic")
+dynamic_guard.before(tt.plain); dynamic_guard.admit(tt.plain)
+eq(tt.plain.dynamic_auth_inflight, nil,
+   "request ngoai be mat auth KHONG lay slot auth")
+eq(tt.plain.dynamic_auth_surface, false,
+   "cot be mat la false, phan biet voi 'da do, bang 0'")
+eq(tt.plain.dynamic_total_inflight, 1,
+   "van dem binh thuong tren truc tenant_total")
+for i = 1, 6 do
+    local item = dgctx("203.0.113.8" .. tostring(i), "/dynamic")
+    tt.plain_n = item
+    dynamic_guard.before(item); dynamic_guard.admit(item)
+end
+eq(tt.plain_n.dynamic_auth_inflight, nil,
+   "bay request khong-auth khong lam truc auth nhich len")
+
+-- Enforce.  503 (capacity), its own Retry-After, and the axis' own reason --
+-- never 401/403: no credential was examined.
+cfg.dynamic_guard.auth_total.mode = "enforce"
+fake_ngx.shared.antibot_cache = Dict.new()
+fake_ngx.header = {}
+clock = 3640
+tt.ahard = {}
+for i = 1, 4 do
+    local item = dgctx("203.0.113.9" .. tostring(i), "/dynamic")
+    item.auth_surface = true
+    tt.ahard[i] = item
+    dynamic_guard.before(item)
+    tt.ahard[i].exit = select(2, dynamic_guard.admit(item))
+end
+eq(tt.ahard[3].exit, false, "dung tran auth van vao duoc")
+eq(tt.ahard[4].exit, true, "vuot tran auth thi chan")
+eq(fake_ngx.status, 503, "auth tra 503 (cong suat), khong phai 429 hay 403")
+eq(fake_ngx.header["Retry-After"], "7",
+   "dung Retry-After cua rieng truc auth, khong lay cua tenant_total")
+eq(tt.ahard[4].action_reason, "dynamic_guard:auth_total_concurrency",
+   "reason mang ten truc auth")
+eq(tt.ahard[4].decision_scope, "docroot",
+   "phan quyet thuoc ca docroot")
+eq(tt.ahard[4].decision_subject, tt.ahard[4].dynamic_guard_scope,
+   "subject la docroot, KHONG roi ve ctx.ip")
+-- Release must return the auth slot, not silently keep it.
+fake_ngx.status = 200
+for i = 1, 3 do dynamic_guard.after(tt.ahard[i]) end
+eq(tt.ahard[3].dynamic_auth_remaining, 0,
+   "nha het slot auth ve zero")
+
+-- First-party reserve.  A logged-in administrator carries `ckn=true` with
+-- `rown>=0.5`; a credential-stuffing run carries neither, because it has
+-- never completed a login.  That asymmetry is what makes a tight ceiling safe.
+fake_ngx.shared.antibot_cache = Dict.new()
+fake_ngx.header = {}
+clock = 3660
+for i = 1, 4 do
+    local item = dgctx("203.0.113.10" .. tostring(i), "/dynamic")
+    item.auth_surface = true
+    dynamic_guard.before(item); dynamic_guard.admit(item)
+end
+tt.afp = dgctx("203.0.113.109", "/dynamic")
+tt.afp.auth_surface = true
+tt.afp.session_cookie_known = true
+tt.afp.session_richness_own = 0.8
+dynamic_guard.before(tt.afp)
+tt.afp_exit = select(2, dynamic_guard.admit(tt.afp))
+eq(tt.afp.dynamic_auth_limit, 5, "admin that nhan tran du tru 5")
+eq(tt.afp_exit, false,
+   "o muc 5 live, admin van vao duoc trong khi khach thuong da bi chan")
+
+-- Docroot isolation.  A global `dg:auth` key -- one site's login load
+-- refusing another site's administrator -- would otherwise keep the suite
+-- green.
+fake_ngx.shared.antibot_cache = Dict.new()
+clock = 3680
+fake_ngx.var.document_root = "/home/aa/public_html"
+fake_ngx.var.server_name = "aa.test"
+for i = 1, 3 do
+    local item = dgctx("203.0.113.11" .. tostring(i), "/dynamic")
+    item.auth_surface = true
+    tt.aiso_a = item
+    dynamic_guard.before(item); dynamic_guard.admit(item)
+end
+eq(tt.aiso_a.dynamic_auth_inflight, 3, "docroot A day 3 slot auth")
+fake_ngx.var.document_root = "/home/ab/public_html"
+fake_ngx.var.server_name = "ab.test"
+tt.aiso_b = dgctx("203.0.113.120", "/dynamic")
+tt.aiso_b.auth_surface = true
+dynamic_guard.before(tt.aiso_b)
+tt.aiso_b_exit = select(2, dynamic_guard.admit(tt.aiso_b))
+eq(tt.aiso_b.dynamic_auth_inflight, 1,
+   "docroot B bat dau lai tu 1, KHONG ke thua A")
+eq(tt.aiso_b_exit, false, "admin cua B khong bi tai cua A chan")
+cfg.dynamic_guard.auth_total.mode = "shadow"
+fake_ngx.status = 200
+fake_ngx.header = {}
 
 fake_ngx.var.document_root = "/home/a/public_html"
 fake_ngx.var.server_name = "a.test"
@@ -3988,6 +4137,53 @@ local c3 = classify({
     http_user_agent = "Mozilla/5.0",
 })
 eq(c3.req_class, "resource", "GET static extension uses lightweight lane")
+
+-- `ctx.auth_surface` is the LOAD-BRAKE surface and is deliberately wider than
+-- `req_class == "auth_endpoint"`, which gates on POST because only a POST can
+-- carry a credential attempt.  A GET that renders a login form runs the same
+-- PHP and holds the same pool slot, so the brake must see it while scoring
+-- must not.  These cases pin BOTH halves: drop the POST gate from the class
+-- and `auth_sc_get` fails; tie the flag to the class and `auth_sf_get` fails.
+local auth_sf_get = classify({
+    uri = "/wp-login.php", args = "", request_method = "GET",
+    http_user_agent = "Mozilla/5.0",
+})
+eq(auth_sf_get.auth_surface, true,
+   "GET len duong auth VAN nam tren be mat phanh tai")
+eq(auth_sf_get.req_class ~= "auth_endpoint", true,
+   "nhung class cho cham diem GIU nguyen chi-POST")
+local auth_sf_post = classify({
+    uri = "/wp-login.php", args = "", request_method = "POST",
+    http_content_type = "application/x-www-form-urlencoded",
+    http_user_agent = "Mozilla/5.0",
+})
+eq(auth_sf_post.auth_surface, true, "POST len duong auth cung nam tren be mat")
+eq(auth_sf_post.req_class, "auth_endpoint", "va van la auth_endpoint")
+-- Keyword match is by path COMPONENT with separator boundaries, so a word
+-- merely CONTAINING a keyword must not arm the brake.  `/author/` contains
+-- "auth" with no separator after it; the measured log for this docroot has
+-- 1,599 hits on `/author/linh/`, so a false positive here would put real
+-- content traffic on a 12-slot ceiling.
+local auth_sf_author = classify({
+    uri = "/author/linh/", args = "", request_method = "GET",
+    http_accept = "text/html", http_user_agent = "Mozilla/5.0",
+})
+eq(auth_sf_author.auth_surface, false,
+   "/author/ KHONG phai be mat auth: 'auth' thieu ranh gioi")
+local auth_sf_plain = classify({
+    uri = "/tui-giay-va-nhung-luu-y.html", args = "", request_method = "GET",
+    http_accept = "text/html", http_user_agent = "Mozilla/5.0",
+})
+eq(auth_sf_plain.auth_surface, false, "trang noi dung thuong: co false")
+-- A legacy admin path carries no auth keyword but is a brute-force target, so
+-- `AUTH_LEGACY_PATHS` must also arm the brake -- on GET as well, which is how
+-- admin heartbeat/AJAX traffic lands here.
+local auth_sf_legacy = classify({
+    uri = "/wp-admin/admin-ajax.php", args = "action=heartbeat",
+    request_method = "GET", http_user_agent = "Mozilla/5.0",
+})
+eq(auth_sf_legacy.auth_surface, true,
+   "duong legacy (khong co tu khoa) cung thuoc be mat")
 
 -- One structural source of truth for embedded browsers.  The iOS WebView
 -- shape combines a non-canonical tail (0.30) with iOS WebKit+Mobile (0.15).

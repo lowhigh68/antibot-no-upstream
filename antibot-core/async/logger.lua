@@ -738,6 +738,7 @@ function _M.run(ctx)
         dynamic_guard_str = string.format(
             " dgmode=%s dgscope=%s dgtn=%s/%s dgsn=%s/%s" ..
             " dgttn=%s/%s dgttmode=%s dgttpm=%s" ..
+            " dgatn=%s/%s dgatmode=%s dgatsurf=%s" ..
             " dgwould=%s dgthr=%s dgcause=%s" ..
             " dgph=%s/%s dgpd=%s/%s dgpc=%s/%s dgpath=%s dguri=%s" ..
             " qch=%s qcd=%s qcw=%s qcb=%s qcx=%s qcr=%s" ..
@@ -775,6 +776,18 @@ function _M.run(ctx)
             -- and `dgttn`'s limit therefore came from the configured
             -- fallback -- not that the pool has no workers.
             tostring(ctx.dynamic_total_pool_max or "-"),
+            -- Auth-surface occupancy on this docroot.  `dgatn=-` with
+            -- `dgatsurf=true` means the request was ON the surface but took no
+            -- slot (axis `off`, or a static MISS bypass) -- NOT that the axis
+            -- is broken.  `dgatsurf=false` is the ordinary case: this request
+            -- never touched an auth path, so no auth slot exists to report.
+            -- Keep the two columns separate: collapsing them would make "not
+            -- on the surface" and "on it, measured zero" the same string, the
+            -- `nil`-as-0 mistake this file has already paid for twice.
+            tostring(ctx.dynamic_auth_inflight or "-"),
+            tostring(ctx.dynamic_auth_limit or "-"),
+            tostring(ctx.dynamic_auth_mode or "-"),
+            tostring(ctx.dynamic_auth_surface or false),
             tostring(ctx.dynamic_guard_would_reject or false),
             tostring(ctx.dynamic_guard_rejected or false),
             tostring(ctx.dynamic_guard_cause or "-"),

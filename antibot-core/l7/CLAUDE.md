@@ -193,6 +193,42 @@ policy, not the hard-failure switch.
 - Ban grace `ban:age:<id>` TTL 24h — first-time ban hit doesn't escalate
 
 ## Update log
+- 2026-12-08 — **`dynamic_guard.lua` trục `auth_total`: tổng request dynamic đang mở trên BỀ MẶT AUTH của một docroot, KHÔNG chia theo nguồn. ENFORCE 12/24 ngay.**
+  - **Lỗ:** `tenant_total` (40) đúng cho cả site nhưng quá rộng cho đường đăng nhập của nó. Mọi trục theo IP đều có sẵn và đều đọc bình thường: `rate.ip.auth_endpoint` là `short=30/long=180`, `rate_weight = 4.0` — không trục nào bắn, vì đợt tấn công đến với khoảng **một request mỗi địa chỉ**, cùng hình dạng đã ghi ở mục `tenant_total`.
+  - **Đo 08-12-2026, `asiaprinting.net` (cloud186-126), 24h, 609.844 dòng nginx access log:**
+
+    | đường | lượt | giây upstream | giây/lượt |
+    |---|---|---|---|
+    | `/wp-login.php` | **49.867** | 31.272 | 0,63 |
+    | `/wp-admin/admin-ajax.php` | 9.779 | 18.984 | 1,94 |
+    | `/wp-admin/index.php` | 8.683 | 8.678 | 1,00 |
+    | **toàn docroot** | 609.844 | **783.657** | 1,28 |
+
+    783.657 giây / 86.400 giây = **9,07 pool-giây mỗi giây** so với `pm.max_children = 10` → **91% pool bị chiếm bởi tải nền**. Bề mặt auth là ~4% của con số đó mà không phục vụ mục đích hợp lệ nào ở mức lưu lượng ấy.
+  - **Cơ chế:** khoá `dg:auth:<scope_id(docroot)>` — **không có `source`**. Là tập con chặt của `tenant_total`: mọi request đếm ở đây cũng giữ một slot `dg:total`, nên hai trần **cộng nhau** chứ không tranh nhau. Tái dùng toàn bộ `acquire`/`decrement`/`total_inflight`/`slot_settings`/`scope_id`/`tenant_capacity` — không chép thêm dòng hạ tầng nào.
+  - **`ctx.auth_surface` (mới, `core/req_classifier.lua`) RỘNG HƠN `req_class == "auth_endpoint"` một cách có chủ đích.** `is_auth_endpoint` gác `POST` vì chỉ POST mới mang được một lần thử mật khẩu — **đúng cho chấm điểm, sai cho phanh tải**: `GET /wp-login.php` dựng cùng cái form qua cùng một PHP worker và giữ cùng một slot pool. Cờ mới chỉ dùng bằng chứng **đường dẫn** (`has_auth_keyword_in_path` + `AUTH_LEGACY_PATHS`), **không đọc body** — đọc body để quyết định một cái phanh thì chính cái phanh thành thứ đắt đỏ. `ctx.req_class` giữ nguyên chỉ-POST, nên điểm, `score_multiplier` và `rate_weight` không đổi.
+  - **Vì sao trần 12 là an toàn dù chặt:** `/wp-admin/` nằm trong `AUTH_LEGACY_PATHS`, nên heartbeat/AJAX của admin thật rơi vào trục này. Đo được 1,94 s/lượt trên `admin-ajax.php` ⇒ 12 slot đỡ được ~6 req/s công việc admin thật, tức khoảng 6 người làm song song ở 2 request mỗi người. Trình duyệt mở tối đa 6 kết nối/host nên một người không tự chạm tới. Và `first_party_limit = 24` dành riêng cho ai có `ckn=true` + `rown>=0.5` — một admin đã đăng nhập có cả hai, một đợt dò mật khẩu **không có cái nào**, vì nó chưa từng đăng nhập xong. Chính sự bất đối xứng đó làm trần chặt mà không FP.
+  - **503, không phải 401/403:** không một thông tin đăng nhập nào được xem xét. 503 nói bề mặt đăng nhập đang đầy — đó là điều thật sự xảy ra. Không ban, không điểm, không `ip_risk`.
+  - **Cột log thật (đã xác minh trong `async/logger.lua`, không phỏng đoán):** `dgatn=<n>/<limit>`, `dgatmode=`, `dgatsurf=`. `dgatsurf=true` kèm `dgatn=-` nghĩa là request **ở trên** bề mặt nhưng không lấy slot (trục `off`, hoặc static MISS bypass) — **không** phải trục hỏng. Hai cột tách riêng có chủ đích: gộp lại sẽ làm "không ở trên bề mặt" và "ở trên, đo được 0" thành cùng một chuỗi — đúng lỗi `nil`-thành-0 mà file này đã trả giá hai lần.
+  - **Điều kiện NỚI, viết trước:** lượt chặn mang `ckn=true` + `rown>=0.5` xuất hiện ⇒ **nâng** `limit`/`first_party_limit`. Không tắt trục: hình dạng phân tán nó bắt là thứ vô hình với mọi tầng khoá theo rate và theo điểm — chính vì vậy 49.867 request đi qua bề mặt này mà không tầng nào bắn.
+  - **Kiểm bằng đột biến, 9 phép, tất cả đều bị bắt** (suite xanh một mình không chứng minh gì — `pool_ceiling` hôm trước đã sống sót qua đột biến vì không test nào chạm nó):
+
+    | đột biến | kết quả |
+    |---|---|
+    | thêm `source` vào khoá `dg:auth` | `got=1 expected=4` |
+    | bỏ `scope`, khoá toàn cục | `got=4 expected=1` |
+    | bỏ gate `ctx.auth_surface` | `got=true expected=nil` |
+    | ép status 429 | `got=429 expected=503` |
+    | `subject` rơi về `ctx.ip` | hash docroot ≠ hash ip |
+    | `ctx.auth_surface` luôn `false` | `got=false expected=true` |
+    | gắn cờ theo `method == "POST"` | `got=false expected=true` |
+    | bỏ ranh giới từ khoá (`/author/` → auth) | `got=true expected=false` |
+    | bỏ một tham số của `logger` | `bad argument #107 to 'format'` |
+
+  - **Ca `/author/linh/` không phải giả thuyết:** log đo được 1.599 lượt trên đường đó trong 24h. `path_component_matches_kw` khớp theo **ranh giới** (`[-_.]`), nên `author` không khớp `auth`; có test ghim, và đột biến bỏ ranh giới làm nó hỏng.
+  - `L7_REGRESSION_OK 1227` (trước bản vá: 1196), `RC_RUNSH=0`, không dòng nào có số hỏng khác 0.
+  - **Nợ kỹ thuật đã ghi nhận, CHƯA trả (tách riêng có chủ đích):** 396 dòng helper trùng lặp trên 5 module l7 — `surge_guard` 97, `operator_concurrency` 90, `endpoint_guard` 89, `dynamic_guard` 86, `principal_churn` 34. Sáu hàm **giống hệt từng byte** giữa `endpoint_guard` và `dynamic_guard` (`now`, `dictionary`, `delete_key`, `decrement`, `slot_key`, `total_inflight`, `max_upstream_time`); `slot_settings` chỉ khác chỗ ngắt dòng, `increment` khác một tham số `delta`, `conf` khác một chuỗi tên section. `decrement` giống hệt ở 4 nơi — sửa một lỗi trong nó phải sửa 4 lần, và test của module nào chỉ bắt bản của module đó. Bản vá này **không** chép thêm: nó dùng lại helper đã có trong `dynamic_guard`. Việc gộp vào một `l7/slots.lua` là thay đổi có giá trị độc lập, cần test và đột biến riêng.
+  - **Vì sao KHÔNG đặt vào `endpoint_guard`** (đề xuất đầu của tôi, đã loại sau khi đọc code): `endpoint_guard` nhận endpoint qua `ctx.endpoint_id`, do `waf/endpoint_policy.lua` đặt — và module đó là **overlay WordPress** có cổng chứng minh trên đĩa (`is_wp_root`), lại thoát sớm cho mọi URI không chứa `/wp-json` hoặc `?rest_route=`. `/wp-login.php` **không bao giờ** tới `endpoint_for`. Đặt trục auth ở đó vừa không chạy, vừa biến generic layer thành overlay. `dynamic_guard` khoá theo `scope_id(docroot)` không cổng CMS — đúng chỗ.
 - 2026-12-07 — **`dynamic_guard.lua` trục `tenant_total`: tổng request dynamic đang mở trên MỘT docroot, KHÔNG chia theo nguồn. ENFORCE 40/64 ngay, ngưỡng rộng, có FP thì nới.**
   - **Lỗ:** `tenant_client` và `server_client` đều khoá theo `source_id(ctx) = digest(ctx.ip)`. Một đợt tấn công rải trên hàng nghìn địa chỉ, mỗi địa chỉ 1–2 request, **không bao giờ** chạm trần nào trong hai trục đó, trong khi vẫn chiếm trọn pool PHP. `endpoint_guard.server_inflight` chỉ đếm request thuộc 4 endpoint đã khai, nên cũng không thấy.
   - **Đo 07-12-2026, `asiaprinting.net` (cloud186-126), cửa sổ 1 giờ:**
