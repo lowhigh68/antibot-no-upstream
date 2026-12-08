@@ -8,6 +8,7 @@
 -- and no durable ban.
 
 local _M  = {}
+local slot_helpers = require "antibot.l7.slots"
 local cfg = require "antibot.core.config"
 local policy = require "antibot.core.policy"
 local decision = require "antibot.core.decision"
@@ -18,13 +19,9 @@ local function conf(ctx)
     return policy.section(ctx, "principal_churn", cfg.principal_churn or {})
 end
 
-local function now()
-    return ngx.now and ngx.now() or ngx.time()
-end
+local now = slot_helpers.now
 
-local function dictionary()
-    return ngx.shared and ngx.shared.antibot_cache
-end
+local dictionary = slot_helpers.dictionary
 
 local function digest(value)
     value = tostring(value or "")
@@ -55,24 +52,7 @@ local function source(ctx)
 end
 
 local function increment(dict, key, ttl)
-    local value, err = dict:incr(key, 1)
-    if not value then
-        if err ~= "not found" then return nil, err end
-        local added, add_err = dict:add(key, 1, ttl)
-        if added then
-            value = 1
-        elseif add_err == "exists" then
-            value, err = dict:incr(key, 1)
-            if not value then return nil, err end
-        else
-            return nil, add_err
-        end
-    end
-    if dict.expire then
-        local ok, expire_err = dict:expire(key, ttl)
-        if not ok then return value, expire_err or "expire failed" end
-    end
-    return value
+    return slot_helpers.increment(dict, key, 1, ttl)
 end
 
 local function observe_axis(dict, axis, subject, principal_value,
