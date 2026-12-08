@@ -1167,16 +1167,30 @@ _M.dynamic_guard = {
         -- connections per host, so one person cannot approach this alone.
         limit = 12,
         -- Reserve for callers with first-party evidence -- `ckn=true` plus
-        -- `rown >= 0.5`, the same test the endpoint brakes use.  A logged-in
-        -- administrator has both; a credential-stuffing run has neither,
-        -- because it has never completed a login.  This is what keeps the
-        -- tight ceiling safe: the population it is aimed at cannot reach 24.
+        -- `rown >= 0.5`, the same test the endpoint brakes use -- OR
+        -- `ctx.verified`, which `tenant_capacity()` accepts on its own.
+        --
+        -- Read that second branch precisely: `ctx.verified` means a PoW was
+        -- solved at `difficulty = "000"`, NOT that an application login
+        -- succeeded.  A bot that solves the challenge reaches 24 as well.  So
+        -- this is a BOUNDED priority granted on session evidence, not a
+        -- reliable admin/bot discriminator -- the reserve raises the cost of
+        -- occupying the surface, it does not close it.  The ceiling that
+        -- actually bounds an unverified distributed run is `limit` (12).
         first_party_limit = 24,
         first_party_richness = 0.5,
         -- Capacity, not blame -- and deliberately not 401/403: no credential
         -- was examined.  503 says the login surface is saturated.
         status = 503,
         retry_after = 5,
+        -- WHAT THIS AXIS DOES NOT DO.  It bounds CONCURRENT slots, not attempts
+        -- over time.  A run that stays under the ceiling -- say 10 requests per
+        -- second arriving one after another, each finishing in 0.6s -- never
+        -- reaches 12 and passes through.  Time-based limiting is
+        -- `rate.ip.auth_endpoint` (short=30/long=180) with `rate_weight = 4.0`,
+        -- which already exists.  The two layers complement each other: that one
+        -- bounds one address over time, this one bounds the surface at an
+        -- instant, which is the axis many addresses at once can defeat.
         -- WATCH, not a shadow deadline.  Columns the logger really emits
         -- (verified in `async/logger.lua`, not assumed):
         --   candidates : `dgcause=` contains `auth_total_concurrency`
