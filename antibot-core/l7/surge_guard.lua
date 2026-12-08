@@ -18,6 +18,7 @@
 -- sampled `surge_duration` and `surge_upstream_time` fields expose that gap.
 
 local _M  = {}
+local slot_helpers = require "antibot.l7.slots"
 local cfg = require "antibot.core.config"
 local policy = require "antibot.core.policy"
 local decision = require "antibot.core.decision"
@@ -30,9 +31,7 @@ local function conf(ctx)
     return policy.section(ctx, "l7_surge_guard", cfg.l7_surge_guard or {})
 end
 
-local function now()
-    return ngx.now and ngx.now() or ngx.time()
-end
+local now = slot_helpers.now
 
 local function set_ctx(ctx, fields)
     if not ctx then return end
@@ -55,8 +54,8 @@ local function log_dict_error(where, err)
 end
 
 local function dictionary()
-    local dict = ngx.shared and ngx.shared.antibot_cache
-    if not dict then log_dict_error("dictionary", "antibot_cache missing") end
+    local dict, err = slot_helpers.dictionary()
+    if not dict then log_dict_error("dictionary", err) end
     return dict
 end
 
@@ -161,16 +160,8 @@ end
 
 local function total_inflight(dict, host, c, t, current_value)
     local seconds, span = slot_settings(c)
-    local current = math.floor(t / seconds)
-    local total = 0
-    for bucket = current - span + 1, current do
-        if bucket == current and current_value ~= nil then
-            total = total + current_value
-        else
-            total = total + (tonumber(dict:get(slot_key(host, bucket))) or 0)
-        end
-    end
-    return total
+    return slot_helpers.total_inflight(dict, host, math.floor(t / seconds),
+        span, current_value, slot_key)
 end
 
 local function dynamic_request(ctx)
@@ -200,51 +191,18 @@ local function thresholds(c)
     return limit, surge_at, recover_at
 end
 
-local function delete_key(dict, k)
-    if dict.delete then return dict:delete(k) end
-    return dict:set(k, nil)
-end
+local delete_key = slot_helpers.delete_key
 
 -- Compatible add+incr path for OpenResty builds where incr(init, ttl) is not
 -- available.  Refreshing the TTL is safe because expire() does not overwrite
 -- the atomically incremented value.
-local function increment(dict, k, ttl)
-    local value, err = dict:incr(k, 1)
-    if not value then
-        if err ~= "not found" then return nil, err end
-        local added, add_err = dict:add(k, 1, ttl)
-        if added then
-            value = 1
-        elseif add_err == "exists" then
-            value, err = dict:incr(k, 1)
-            if not value then return nil, err end
-        else
-            return nil, add_err
-        end
-    end
-
-    if dict.expire then
-        local ok, expire_err = dict:expire(k, ttl)
-        if not ok then return value, expire_err or "expire failed" end
-    end
-    return value
+local function increment(dict, key, ttl)
+    return slot_helpers.increment(dict, key, 1, ttl)
 end
 
-local function decrement(dict, k, ttl)
-    local value, err = dict:incr(k, -1)
-    if not value then
-        if err == "not found" then return 0, "not found" end
-        return nil, err
-    end
-    if value <= 0 then
-        delete_key(dict, k)
-        return 0
-    end
-    if dict.expire then
-        local ok, expire_err = dict:expire(k, ttl)
-        if not ok then return value, expire_err or "expire failed" end
-    end
-    return value
+local function decrement(dict, key, ttl)
+    local value, err, expire_err = slot_helpers.decrement(dict, key, ttl)
+    return value, err or expire_err
 end
 
 local function transition(dict, ctx, c, host, old_state, new_state, count,
@@ -332,15 +290,7 @@ local function reconcile_state(dict, ctx, c, host, count, t)
     return new_state, limit
 end
 
-local function max_upstream_time(raw)
-    if not raw or raw == "" or raw == "-" then return nil end
-    local maximum
-    for token in tostring(raw):gmatch("%d+%.?%d*") do
-        local value = tonumber(token)
-        if value and (not maximum or value > maximum) then maximum = value end
-    end
-    return maximum
-end
+local max_upstream_time = slot_helpers.max_upstream_time
 
 -- Early access is telemetry-only.  It must not reserve a slot before WAF or a
 -- challenge can terminate the request.  `admit()` remains the sole atomic
