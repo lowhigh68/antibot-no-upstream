@@ -41,7 +41,6 @@ end
 
 local now = slot_helpers.now
 
-
 local function stat(name)
     local stats = ngx.shared and ngx.shared.antibot_stats
     if not stats then return end

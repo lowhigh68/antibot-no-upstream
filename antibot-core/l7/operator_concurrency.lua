@@ -33,7 +33,6 @@ end
 
 local now = slot_helpers.now
 
-
 local function log_dict_error(where, err)
     local stats = ngx.shared and ngx.shared.antibot_stats
     if stats then
@@ -54,7 +53,6 @@ local function dictionary()
     if not dict then log_dict_error("dictionary", err) end
     return dict
 end
-
 
 local function increment(dict, key, ttl)
     return slot_helpers.increment(dict, key, 1, ttl)

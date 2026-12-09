@@ -1,4 +1,8 @@
 -- Independent cases: a failure in one real consumer never hides the others.
+-- The five guard modules and slots are real. Config, policy, decision,
+-- site_scope, origin_guard and ngx/shared-dict are fixtures below: this checks
+-- consumer/helper integration, not the complete production request pipeline.
+-- SLOTS_UNDER_TEST changes only the slots implementation within that fixture.
 local src = assert(os.getenv("ANTIBOT_SRC"), "ANTIBOT_SRC required")
 if src:sub(-1) ~= "/" then src = src .. "/" end
 table.insert(package.loaders, 1, function(name)

@@ -1,5 +1,9 @@
 #!/bin/bash
 # Offline mutation check. Mutates disposable Lua data, never production files.
+# Three mutations affect all five consumers; five affect only the four live-
+# slot consumers. principal_churn has no decrement, deletion, sum or upstream
+# parser dependency. This is 35 applicable pairs, not 40 required pairs.
+# Consumer guards are real; their policy/ngx dependencies remain test fixtures.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 export ANTIBOT_SRC="$(cd "$HERE/../.." && pwd)/"

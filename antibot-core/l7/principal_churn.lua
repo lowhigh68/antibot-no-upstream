@@ -21,7 +21,6 @@ end
 
 local now = slot_helpers.now
 
-
 local function digest(value)
     value = tostring(value or "")
     if ngx.md5 then return ngx.md5(value):sub(1, 16) end

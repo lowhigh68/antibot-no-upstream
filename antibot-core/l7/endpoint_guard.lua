@@ -20,7 +20,6 @@ end
 
 local now = slot_helpers.now
 
-
 local function log_dict_error(where, err)
     local stats = ngx.shared and ngx.shared.antibot_stats
     if stats then
