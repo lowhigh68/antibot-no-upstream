@@ -112,8 +112,91 @@ get_user_ip() {
     echo "$ip"
 }
 
+# ── ensure_cert_combined: lap buoc DA bo sot ─────────────────
+# DA tren fleet nay cap cert nhung KHONG sinh `.cert.combined` — no in
+# "Not using nginx or nginx_proxy, so won't combine certs" vi custombuild
+# khai webserver=apache. Dung: OpenResty KHONG do custombuild quan ly, nen
+# dung bat `nginx_proxy` de chua — lam vay la dung mot nginx thu hai cua DA
+# tranh cong 80/443 voi OpenResty.
+#
+# `has_ssl_cert()` la CONG DUY NHAT quyet dinh co sinh block 443, va MOI
+# duong sinh conf deu di qua day: 18 hook DA, cron --reconcile, chay tay
+# khong tham so, --user X, --domain Y, restore backup, cap cert bang CLI.
+# Nen ghep o DAY phu toan bo. Va theo tung hook thi KHONG phu: restore
+# backup khong ban ssl_save_post, domain tao truoc khi cai hook cung vay.
+#
+# Thieu buoc nay, hai trieu chung khac nhau nhung cung mot goc:
+#   domain moi   -> khong co block 443 -> Cloudflare Full/Strict tra 520
+#   cert gia han -> `.cert.combined` giu cert CU -> het han -> 526 dong loat
+# Ca hai do tren cloud183-158 ngay 10-12-2026: 9 domain, 8 sau Cloudflare.
+# Trieu chung 526 nguy hiem hon vi no no ra cung luc tren moi domain, vao
+# mot ngay khong ai nho da sua gi.
+#
+# Dieu kien ghep la `.cert` MOI HON `.cert.combined` nen goi lap lai vo hai
+# (`has_ssl_cert` duoc goi 4 lan moi domain: :416 block chinh, :579 mail,
+# :681 subdomain).
+#
+# Quyen `644 diradmin:access`: cert la du lieu CONG KHAI — moi client nhan
+# duoc no khi bat tay TLS — chi `.key` moi can chat. Va worker nginx PHAI
+# doc duoc: master doc cert bang root luc reload nen `nginx -t` van qua voi
+# quyen sai, loi chi hien ra o worker khi chon cert theo SNI.
+ensure_cert_combined() {
+    local user="$1" domain="$2"
+    local b="${DA_DATA_DIR}/${user}/domains/${domain}"
+
+    [ -s "$b.cert" ] || return 0
+
+    # Kiem kieu file TRUOC guard idempotent. `-s` tra TRUE cho thu muc, nen
+    # neu `.cert.combined` la thu muc thi guard duoi se `return 0` va moi phep
+    # kiem sau do khong bao gio toi duoc — hong trong im lang. Harness ca 10
+    # bat dung thu tu nay 10-12-2026.
+    if [ -e "$b.cert.combined" ] && [ ! -f "$b.cert.combined" ]; then
+        warn "  .cert.combined khong phai file thuong, bo qua: ${domain}"
+        return 1
+    fi
+
+    [ -s "$b.cert.combined" ] && [ ! "$b.cert" -nt "$b.cert.combined" ] && return 0
+
+    # Kiem CHINH `.cert` TRUOC khi noi. Kiem file DA GHEP thi KHONG du:
+    # `openssl x509` doc PEM dau tien NO TIM THAY, nen mot `.cert` rac noi voi
+    # `.cacert` hop le van qua phep kiem — trong khi nginx doc cert DAU TIEN lam
+    # cert la, tuc file do lam nginx khong nap duoc. Harness ca 5 bat dung loi
+    # nay ngay 10-12-2026: ban dau chi kiem file ghep, va no DA PHA ban cu.
+    if ! openssl x509 -in "$b.cert" -noout >/dev/null 2>&1; then
+        warn "  .cert khong hop le, giu nguyen ban cu: ${domain}"
+        return 1
+    fi
+
+    if [ -s "$b.cacert" ]; then
+        cat "$b.cert" "$b.cacert" > "$b.cert.combined.tmp" 2>/dev/null || return 1
+    else
+        cp "$b.cert" "$b.cert.combined.tmp" 2>/dev/null || return 1
+    fi
+
+    # Kiem TRUOC khi thay the. Mot file rac o day lam nginx khong nap duoc
+    # ca may, con cert cu thi chi hong rieng domain do — nen giu cert cu.
+    if ! openssl x509 -in "$b.cert.combined.tmp" -noout >/dev/null 2>&1; then
+        rm -f "$b.cert.combined.tmp"
+        warn "  cert khong hop le, giu nguyen ban cu: ${domain}"
+        return 1
+    fi
+
+    # Dich da duoc kiem la file thuong o dau ham. Van kiem `mv` that bai (dia
+    # day, quyen) va don tmp: `mv` vao THU MUC thi THANH CONG — no chuyen file
+    # vao trong — nen rc=0 khong du de ket luan da thay the dung cho.
+    if ! mv -f "$b.cert.combined.tmp" "$b.cert.combined"; then
+        rm -f "$b.cert.combined.tmp"
+        warn "  khong thay the duoc .cert.combined: ${domain}"
+        return 1
+    fi
+    chown diradmin:access "$b.cert.combined" 2>/dev/null
+    chmod 644 "$b.cert.combined"
+    info "  ghep .cert.combined (DA bo sot): ${domain}"
+}
+
 has_ssl_cert() {
     local user="$1" domain="$2"
+    ensure_cert_combined "$user" "$domain"
     [ -f "${DA_DATA_DIR}/${user}/domains/${domain}.cert.combined" ] && \
     [ -f "${DA_DATA_DIR}/${user}/domains/${domain}.key" ]
 }
