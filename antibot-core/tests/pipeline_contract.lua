@@ -710,6 +710,17 @@ do
        "resource work gom ca route khong co query")
     eq((dg.resource_work_budget or {}).min_untrusted_share, 0.80,
        "resource work doi ti le untrusted cao truoc khi promote")
+    local rwb = dg.resource_work_budget
+    eq(#rwb.canaries, 1, "resource work chi mot canary")
+    eq(rwb.canaries[1].node, "cloud168-117", "canary chi dung may 117")
+    eq(rwb.canaries[1].site, "dichthuatsaigon.net", "canary dung site")
+    eq(rwb.canaries[1].docroot_suffix, "/domains/dichthuatsaigon.net/public_html",
+       "canary rang buoc docroot DA")
+    eq(rwb.canaries[1].resource, "ac656eb65c49acc3", "canary dung resource do duoc")
+    eq(rwb.canaries[1].mode, "enforce", "canary enforce ngay, khong shadow lai")
+    eq(rwb.budget, 360.0, "canary budget 360 worker-seconds")
+    eq(rwb.status, 429, "canary khong ban 403")
+    eq(rwb.retry_after, 3, "canary retry hint 3 giay")
     local gbc = real.rate.good_bot_claimed_rate or {}
     eq(gbc.enabled, true,
        "weak good-bot claim governor duoc bat de do")
@@ -895,6 +906,7 @@ do
         " cwb=", " cwbn=", " cwbb=", " cwbwould=", " cwbev=",
         " rwb=", " rwbn=", " rwbb=", " rwbu=", " rwbus=",
         " rwbwould=", " rwbev=", " rwbid=",
+        " rwbmode=", " rwbreject=", " rwbcanary=", " rwbsel=",
         " dgpwould=", " dgphalf=", " dgpprobe=", " dgpwork=",
         " dgpn=", " dgpslow=", " dgpcand=", " dgptrans=",
         " dgppol=", " dgpsel=", " dgpswould=", " dgpsthr=",

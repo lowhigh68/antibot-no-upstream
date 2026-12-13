@@ -745,6 +745,7 @@ function _M.run(ctx)
             " qchsel=%s qchwould=%s qchreject=%s" ..
             " cwb=%s cwbn=%s cwbb=%s cwbwould=%s cwbev=%s" ..
             " rwb=%s rwbn=%s rwbb=%s rwbu=%s rwbus=%s rwbwould=%s rwbev=%s rwbid=%s" ..
+            " rwbmode=%s rwbreject=%s rwbcanary=%s rwbsel=%s" ..
             " dgpopen=%s dgpmode=%s dgpwould=%s dgphalf=%s dgpprobe=%s" ..
             " dgpwork=%s dgpn=%s dgpslow=%s dgpcand=%s dgptrans=%s" ..
             " dgppol=%s dgpsel=%s dgpswould=%s dgpsthr=%s dgpr=%s/%s" ..
@@ -827,6 +828,10 @@ function _M.run(ctx)
             tostring(ctx.resource_work_would_reject or false),
             tostring(ctx.resource_work_evidence or "-"),
             tostring(ctx.resource_work_id or "-"),
+            tostring(ctx.resource_work_mode or "-"),
+            tostring(ctx.resource_work_rejected or false),
+            tostring(ctx.resource_work_canary or "-"),
+            tostring(ctx.resource_work_selection or "-"),
             tostring(ctx.dynamic_pressure_open or false),
             tostring(ctx.dynamic_pressure_mode or "-"),
             tostring(ctx.dynamic_pressure_would_reject or false),

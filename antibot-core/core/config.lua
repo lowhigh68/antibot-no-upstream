@@ -1281,8 +1281,8 @@ _M.dynamic_guard = {
     -- the pressure cohort may mix crawler and browser traffic, while this key
     -- is only the bounded resource shape under one docroot. Include queryless
     -- routes: a slow export/report must not disappear merely because it has
-    -- no query string. It starts shadow-only; promotion requires a measured,
-    -- non-mixed resource and a separate route-level inflight policy.
+    -- no query string. The default stays shadow; only the measured canary
+    -- below promotes this work-budget gate (not a route inflight limit).
     resource_work_budget = {
         mode                 = "shadow",
         status               = 429,
@@ -1293,8 +1293,23 @@ _M.dynamic_guard = {
         min_requests         = 10,
         min_buckets          = 3,
         min_untrusted_share  = 0.80,
-        budget               = 360.0, -- provisional; shadow telemetry only
+        budget               = 360.0, -- canary only; all other resources shadow
         query_only           = false,
+        -- One Git tree may be deployed everywhere. Only this exact node,
+        -- Nginx-selected site, DA docroot suffix AND resource may enforce.
+        -- hostname/server_name/document_root are local Nginx variables, not
+        -- client Host/X-Forwarded-* headers. Counters stay docroot-scoped.
+        -- Set this row's mode="shadow" to withdraw just this promotion.
+        canaries = {
+            {
+                id = "168117-dichthuatsaigon-01",
+                node = "cloud168-117",
+                site = "dichthuatsaigon.net",
+                docroot_suffix = "/domains/dichthuatsaigon.net/public_html",
+                resource = "ac656eb65c49acc3",
+                mode = "enforce",
+            },
+        },
     },
     -- Protocol invariant, not a content signature: one request-target path
     -- must not contain a second absolute HTTP target serialized after a list

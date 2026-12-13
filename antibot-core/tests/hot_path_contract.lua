@@ -191,6 +191,17 @@ do
     circuit.circuit_recent_hard = 0
     logger.run(circuit)
 
+    local rwb = sample("id-rwb")
+    rwb.dynamic_guard_scope = "scope-test"
+    rwb.resource_work = 400.125
+    rwb.resource_work_requests, rwb.resource_work_buckets = 30, 3
+    rwb.resource_work_untrusted, rwb.resource_work_untrusted_share = 30, 1
+    rwb.resource_work_would_reject, rwb.resource_work_rejected = true, true
+    rwb.resource_work_id, rwb.resource_work_mode = "ac656eb65c49acc3", "enforce"
+    rwb.resource_work_canary, rwb.resource_work_selection = "canary-test", "canary"
+    rwb.resource_work_evidence = "ck=false ckn=- ap=false v=false"
+    logger.run(rwb)
+
     eq(opens, 0, "request log path does not open file synchronously")
 
     local flushes = 0
@@ -202,6 +213,10 @@ do
     end
     eq(flushes, 1, "adjacent log lines elect one flush timer")
     eq(opens, 1, "one batch uses one file open")
+    ok(payload:find("rwb=400.125 rwbn=30 rwbb=3 rwbu=30 rwbus=1.000", 1, true) ~= nil,
+       "resource work formatter executes with real numeric telemetry")
+    ok(payload:find("rwbmode=enforce rwbreject=true rwbcanary=canary-test rwbsel=canary", 1, true) ~= nil,
+       "resource work formatter preserves argument order and actual canary outcome")
     ok(payload:find("id%-one") ~= nil and payload:find("id%-two") ~= nil,
        "batch retains both request lines")
     ok(payload:find("gbv=dns_timeout", 1, true) ~= nil

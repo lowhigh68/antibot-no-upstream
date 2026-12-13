@@ -1,5 +1,12 @@
 # core/
 
+- 2026-12-13: RWB keeps its global `shadow` default. Its sole `canaries` row
+  selects local node + selected Nginx site + DA docroot suffix + resource ID.
+  It is safe to distribute the same config through Git to all nodes: only
+  cloud168-117 / dichthuatsaigon.net / ac656eb65c49acc3 promotes to enforce.
+  Row mode `shadow` withdraws it; no secret, service or Nginx directive needed.
+  See l7/CLAUDE.md for the 24-hour canary review and rollback criteria.
+
 Foundational primitives. Loaded by every other module. No business logic — pure utilities.
 
 ## Purpose

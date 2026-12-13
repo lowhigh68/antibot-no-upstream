@@ -25,6 +25,7 @@ local slot_helpers = require "antibot.l7.slots"
 -- below, but runs only after this module has finished loading.
 local resource_work_config
 local resource_work_eval
+local resource_work_id
 local cfg = require "antibot.core.config"
 local policy = require "antibot.core.policy"
 local decision = require "antibot.core.decision"
@@ -952,7 +953,8 @@ local function reject(ctx, c, cause, status)
     -- through to `ctx.ip` would publish a capacity decision about a site under
     -- the name of one address, and a later consumer reading the ledger would
     -- count it as a per-IP verdict.
-    local subject = (cause == "resource_work_budget" and ctx.resource_work_id)
+    local subject = (cause == "resource_work_budget"
+        and (tostring(ctx.dynamic_guard_scope) .. ":" .. tostring(ctx.resource_work_id)))
         or ((cause == "tenant_total_concurrency"
              or cause == "auth_total_concurrency") and ctx.dynamic_guard_scope)
         or ctx.dynamic_server_pressure_cohort_id
@@ -1238,7 +1240,7 @@ function _M.admit(ctx)
     -- first-party context is available.  It is shadow by default; promotion
     -- is only safe for resources whose untrusted/trusted populations separate
     -- in the observed telemetry.
-    local rwb_spec, rwb_mode = resource_work_config(c)
+    local rwb_spec, rwb_mode = resource_work_config(c, ctx)
     if rwb_mode == "enforce" then
         local rwb_candidate = resource_work_eval(
             dict, ctx, rwb_spec, rwb_mode, scope, t)
@@ -1273,6 +1275,7 @@ function _M.admit(ctx)
             status = tonumber(server_spec.status) or 503
         end
         if cause == "resource_work_budget" then
+            ctx.resource_work_rejected = true
             local resource_spec = type(c.resource_work_budget) == "table"
                 and c.resource_work_budget or {}
             status = tonumber(resource_spec.status) or 429
@@ -1544,21 +1547,64 @@ local function record_pressure(dict, ctx, c, up, t)
     end
 end
 
--- Completed-work budget is separate from pressure: it measures every
--- completed upstream request over coarse buckets, so sequential low-rate
--- crawlers cannot hide below a concurrency peak. It is shadow-only until a
--- positive budget is configured.
-resource_work_config = function(c)
+-- Resource work is separate from pressure and its mixed cohorts. Effective
+-- mode may promote one explicitly selected node/site/root/resource; every
+-- other resource retains the configured default mode.
+resource_work_config = function(c, ctx)
     local spec = type(c.resource_work_budget) == "table"
         and c.resource_work_budget or {}
-    return spec, tostring(spec.mode or "off")
+    local mode = tostring(spec.mode or "off")
+    local selected, selection = nil, "default"
+    if mode ~= "off" and type(spec.canaries) == "table" then
+        -- No raw Host fallback: only the local node and the selected vhost
+        -- can promote. Strip only the fleet's known FQDN suffix, not arbitrary
+        -- DNS suffixes which could make another node look like this one.
+        local node = tostring(ngx.var.hostname or ""):lower():gsub("%.$", "")
+        node = node:gsub("%.1hosting%.com%.vn$", "")
+        local site = tostring(ngx.var.server_name or ""):lower():gsub("%.$", "")
+        site = site:gsub("^www%.", "")
+        local root = tostring(ngx.var.document_root or "")
+            :gsub("\\", "/"):gsub("/+$", ""):lower()
+        for _, rule in ipairs(spec.canaries) do
+            if type(rule) ~= "table" or type(rule.id) ~= "string"
+               or #rule.id > 64 or not rule.id:match("^[%w_.%-]+$")
+               or type(rule.node) ~= "string" or rule.node == ""
+               or type(rule.site) ~= "string" or rule.site == ""
+               or type(rule.docroot_suffix) ~= "string"
+               or rule.docroot_suffix:sub(1, 1) ~= "/"
+               or #rule.docroot_suffix < 2
+               or type(rule.resource) ~= "string" or #rule.resource ~= 16
+               or not rule.resource:match("^[0-9a-f]+$")
+               or (rule.mode ~= "enforce" and rule.mode ~= "shadow") then
+                -- A malformed selector never becomes a wildcard promotion.
+                selection = "invalid_canary"
+            elseif node ~= rule.node then
+                selection = "node_mismatch"
+            elseif site ~= rule.site then
+                selection = "site_mismatch"
+            elseif root:sub(-#rule.docroot_suffix) ~= rule.docroot_suffix then
+                selection = "docroot_mismatch"
+            elseif resource_work_id(ctx, spec) ~= rule.resource then
+                selection = "resource_mismatch"
+            else
+                mode, selected, selection = rule.mode, rule.id, "canary"
+                break
+            end
+        end
+    end
+    if ctx then
+        ctx.resource_work_mode = mode
+        ctx.resource_work_canary = selected
+        ctx.resource_work_selection = selection
+    end
+    return spec, mode
 end
 
 local function resource_work_bucket(base, bucket, suffix)
     return base .. ":b:" .. tostring(bucket) .. ":" .. suffix
 end
 
-local function resource_work_id(ctx, spec)
+resource_work_id = function(ctx, spec)
     local query_only = spec.query_only ~= false
     if query_only and query_shape(ctx) == "-" then return nil end
     -- request_shape is bounded: it contains only method/class/lane, up to six
@@ -1634,7 +1680,7 @@ resource_work_eval = function(dict, ctx, spec, mode, scope, t)
 end
 
 local function record_resource_work(dict, ctx, c, up, t)
-    local spec, mode = resource_work_config(c)
+    local spec, mode = resource_work_config(c, ctx)
     if mode == "off" or not up or not ctx.dynamic_guard_scope then return end
     local id = resource_work_id(ctx, spec)
     if not id then return end

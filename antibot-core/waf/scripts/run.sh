@@ -452,6 +452,10 @@ echo "-- cwbstat.sh (completed-work distribution, deduplicated) --"
 sh_suite cwbstat_test "$HERE/cwbstat_test.sh" || rc=1
 
 echo
+echo "-- rwbstat.sh / rwbcanary.sh (resource canary outcomes) --"
+sh_suite rwbstat_test "$HERE/rwbstat_test.sh" || rc=1
+
+echo
 echo "-- ogstat.sh (origin-guard shadow deadline contract) --"
 sh_suite ogstat_test "$HERE/ogstat_test.sh" || rc=1
 

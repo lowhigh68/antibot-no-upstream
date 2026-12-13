@@ -1,5 +1,11 @@
 # async/
 
+- 2026-12-13: RWB logs effective `rwbmode`, selected `rwbcanary`, selection
+  reason `rwbsel`, and `rwbreject` for actual resource-work rejections. A
+  `rwbwould=true` on a completed request remains telemetry, not proof of a
+  local 429. Parse the bounded `rwbev=ck=... ckn=... ap=... v=...` span; these
+  keys also occur elsewhere in the line and must not overwrite global fields.
+
 Background tasks run via `ngx.timer.at(0, fn)` from `log_by_lua_block` (after response sent). Never block request path.
 
 ## Purpose

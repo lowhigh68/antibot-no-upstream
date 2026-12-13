@@ -3842,6 +3842,151 @@ local function resource_work_contract()
     ok(last.action_reason ~= "dynamic_guard:resource_work_budget",
        "resource work shadow khong tao cause")
 
+    -- Promotion must match LOCAL node + selected site + DA root + resource.
+    -- Keep real accumulated work above every gate while testing each mismatch;
+    -- a cold counter would make all these negative cases pass vacuously.
+    local canary = {
+        id = "test-canary", node = "cloud168-117", site = "dichthuatsaigon.net",
+        docroot_suffix = "/domains/dichthuatsaigon.net/public_html",
+        resource = last.resource_work_id, mode = "enforce",
+    }
+    local spec = cfg.dynamic_guard.resource_work_budget
+    local saved = { hostname = fake_ngx.var.hostname, server_name = fake_ngx.var.server_name,
+        document_root = fake_ngx.var.document_root, host = fake_ngx.var.host,
+        http_host = fake_ngx.var.http_host }
+    -- Copy the SAME counters to the canary docroot; source identity never enters
+    -- the resource key. This is test setup, not a second implementation of admit.
+    local old_scope = last.dynamic_guard_scope
+    fake_ngx.var.hostname = canary.node
+    fake_ngx.var.server_name = canary.site
+    fake_ngx.var.document_root = "/home/probe" .. canary.docroot_suffix
+    fake_ngx.var.upstream_status = nil
+    fake_ngx.var.upstream_response_time = nil
+    local function probe(evidence)
+        local item = dgctx("198.51.100.152", "/filter-page.html")
+        item.req_class = "navigation"
+        for k, v in pairs(evidence or {}) do item[k] = v end
+        fake_ngx.status = 200
+        fake_ngx.header["Retry-After"] = nil
+        local _, exit = dynamic_guard.admit(item)
+        dynamic_guard.after(item)
+        return item, exit
+    end
+    local seed = probe()
+    local dict = fake_ngx.shared.antibot_cache
+    local prefix = "dg:rwb:" .. old_scope .. ":"
+    local copies = {}
+    for key, value in pairs(dict.data) do
+        if key:sub(1, #prefix) == prefix then
+            copies["dg:rwb:" .. seed.dynamic_guard_scope .. ":" .. key:sub(#prefix + 1)] = value
+        end
+    end
+    for key, value in pairs(copies) do dict:set(key, value, 200) end
+    spec.canaries = { canary }
+    spec.status, spec.retry_after = 429, 3
+    local hit, hit_exit = probe()
+    eq(hit_exit, true, "resource canary tra 429 truoc backend")
+    eq(hit.resource_work_rejected, true, "resource canary actual reject flag")
+    eq(hit.action_reason, "dynamic_guard:resource_work_budget", "resource canary dung cause")
+    eq(fake_ngx.status, 429, "resource canary dung HTTP status")
+    eq(fake_ngx.header["Retry-After"], "3", "resource canary dung retry rieng")
+    eq(hit.decision_scope, "resource", "resource canary capacity scope")
+    eq(hit.decision_subject, hit.dynamic_guard_scope .. ":" .. canary.resource,
+       "resource canary subject co docroot va resource")
+    eq(hit.decision_upstream_reached, false, "resource canary khong toi upstream")
+    eq(hit.dynamic_guard_released, true, "resource canary nha slot")
+    for _, slot in ipairs(hit.dynamic_guard_slots) do
+        eq(dict:get(slot.key) or 0, 0, "resource canary rollback moi slot")
+    end
+    local again = probe()
+    eq(again.resource_work, hit.resource_work, "local 429 khong tang work")
+    eq(again.resource_work_requests, hit.resource_work_requests, "local 429 khong tang request")
+    local function not_promoted(label, selection)
+        local item, exit = probe()
+        eq(exit, false, label .. " khong shed")
+        eq(item.resource_work_mode, "shadow", label .. " giu shadow")
+        eq(item.resource_work_selection, selection, label .. " co ly do selection")
+        return item
+    end
+    fake_ngx.var.hostname = "cloud28-246"
+    fake_ngx.var.host, fake_ngx.var.http_host = canary.site, canary.site
+    local other = not_promoted("may khac du cung site va work", "node_mismatch")
+    eq(other.dynamic_guard_scope, hit.dynamic_guard_scope,
+       "negative case dung cung docroot co work that vuot budget")
+    fake_ngx.var.hostname = "cloud168-117.attacker.test"
+    not_promoted("suffix node la", "node_mismatch")
+    fake_ngx.var.hostname = "cloud168-117.1hosting.com.vn"
+    eq(select(2, probe()), true, "FQDN fleet hop le van promote")
+    fake_ngx.var.server_name = "other.test"
+    not_promoted("raw Host gia khong thay selected site", "site_mismatch")
+    fake_ngx.var.server_name = canary.site
+    fake_ngx.var.document_root = "/home/probe/domains/other.test/public_html"
+    not_promoted("docroot khac", "docroot_mismatch")
+    fake_ngx.var.document_root = "/home/probe" .. canary.docroot_suffix
+    canary.resource = "0000000000000000"
+    not_promoted("resource khac", "resource_mismatch")
+    canary.resource = last.resource_work_id
+    for _, evidence in ipairs({
+        { session_cookie_known = true, session_richness_own = 0.8 },
+        { actor_presented = true, actor_valid = true },
+        { verified = true },
+    }) do
+        local item, exit = probe(evidence)
+        eq(exit, false, "first-party request duoc giu tren resource dang day")
+        eq(item.resource_work_would_reject, false, "first-party khong candidate")
+    end
+    eq(select(2, probe({ actor_issued_id = "new", actor_valid = false })), true,
+       "actor vua cap khong duoc mien tru")
+    for _, gate in ipairs({ "budget", "min_requests", "min_buckets", "min_untrusted_share" }) do
+        local old = spec[gate]
+        spec[gate] = ({ budget = 7, min_requests = 7, min_buckets = 3,
+            min_untrusted_share = 0.8 })[gate]
+        -- For bucket/share gates change the stored population, not the policy:
+        -- two populated buckets, or enough trusted completions to fall below .8.
+        local changed = {}
+        if gate == "min_buckets" or gate == "min_untrusted_share" then
+            for key, value in pairs(copies) do
+                if gate == "min_buckets" and key:find(":b:335:", 1, true) then
+                    -- Move one entire bucket into another: work/request/share
+                    -- stay above their gates, ONLY populated buckets falls.
+                    local target = key:gsub(":b:335:", ":b:334:")
+                    changed[target] = copies[target]
+                    dict:set(target, copies[target] + value, 200)
+                    changed[key] = value
+                    dict:set(key, 0, 200)
+                elseif gate == "min_untrusted_share" and key:match(":untrusted$") then
+                    changed[key] = value
+                    dict:set(key, 0, 200)
+                end
+            end
+        end
+        eq(select(2, probe()), false, "canary ghim gate " .. gate)
+        for key, value in pairs(changed) do dict:set(key, value, 200) end
+        spec[gate] = old
+    end
+    dict.full = true
+    local degraded, degraded_exit = probe()
+    eq(degraded_exit, false, "dict hong khong shed canary")
+    eq(degraded.dynamic_guard_degraded, true, "dict hong duoc ghi degraded")
+    dict.full = nil
+    canary.mode = "shadow"
+    local withdrawn = not_promoted("thu hoi rieng canary", "canary")
+    fake_ngx.var.upstream_status, fake_ngx.var.upstream_response_time = "200", "0.000"
+    dynamic_guard.after(withdrawn)
+    eq(withdrawn.resource_work_would_reject, true, "thu hoi van giu telemetry")
+    fake_ngx.var.upstream_status, fake_ngx.var.upstream_response_time = nil, nil
+    canary.mode = "invalid"
+    not_promoted("selector hong fail shadow", "invalid_canary")
+    canary.mode = "enforce"
+    spec.mode = "off"
+    eq(select(2, probe()), false, "global off khong bi canary mo lai")
+    spec.mode = "shadow"
+    spec.canaries = nil
+    for k, v in pairs(saved) do fake_ngx.var[k] = v end
+    fake_ngx.var.hostname, fake_ngx.var.host, fake_ngx.var.http_host =
+        saved.hostname, saved.host, saved.http_host
+    fake_ngx.var.upstream_status, fake_ngx.var.upstream_response_time = "200", "1.000"
+
     -- A first-party request is never a candidate merely because the same
     -- resource accumulated anonymous work.
     local human = dgctx("198.51.100.150", "/filter-page.html")

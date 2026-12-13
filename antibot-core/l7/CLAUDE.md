@@ -1,5 +1,47 @@
 # l7/
 
+## RWB canary, 2026-12-13
+
+`dynamic_guard.resource_work_budget.mode` remains `shadow`. The single
+`canaries` row promotes only local Nginx `$hostname=cloud168-117` (also its
+`.1hosting.com.vn` FQDN), selected `$server_name=dichthuatsaigon.net` (www
+alias accepted), DA document root ending `/domains/dichthuatsaigon.net/public_html`,
+and resource `ac656eb65c49acc3`. Raw Host/forwarded headers are not selectors.
+Every machine can pull the same Git commit; a different node, absent domain,
+different root/resource or malformed row cannot activate this canary. A custom
+docroot must be reviewed explicitly; it stays shadow with `docroot_mismatch`.
+
+Measured on 168-117: this resource reached 1158.82 upstream occupancy-seconds,
+54 completions, three populated buckets, untrusted share 1.0. Enforce the existing
+AND gates: work >=360 in ten 60s buckets, requests >=10, buckets >=3, share >=.80,
+and no request-own known-cookie+richness / presented valid actor / PoW proof.
+This is a resource work gate, NOT an inflight limit or a bot verdict. It returns
+429 + Retry-After 3 before Apache, releases slots, writes no ban/reputation and
+does not teach cost from the local response. The rolling window can keep it
+active for roughly ten minutes; Retry-After is a retry hint, not unblock time.
+Other anonymous legitimate visitors to the same costly shape can still meet it.
+
+Telemetry: `rwbmode` effective mode, `rwbcanary` selected row, `rwbsel` selection
+result, `rwbreject=true` only when THIS axis caused the actual local rejection.
+Decision subject is docroot scope + resource, never just the cross-host shape ID.
+Existing work counters and QCH/actor deployment markers remain unchanged.
+
+After deploy run `bash /usr/local/openresty/nginx/conf/antibot/waf/scripts/rwbcanary.sh 30`
+on 168-117 at 15-30 minutes and two hours; use argument `1440` at 24 hours.
+The wrapper never resets markers. It restricts distribution/outcome parsing to
+the chosen site/resource; numeric samples dedupe overlapping windows, request
+outcomes do not sum rolling work. `would` is NOT actual rejected requests.
+`actual_reject`, `reject_429`, `no_upstream` must agree; protected or inconsistent
+rejections must be zero. Those are invariants, not proof that every anonymous
+429 is a bot. Review customer navigation failures and the selected site's
+upstream latency/5xx as well. Revert this row to `mode="shadow"` immediately on
+a confirmed legitimate navigation failure attributable to the canary, or any
+protected rejection. Decide keep/adjust/withdraw within 24 hours of deploy;
+no fresh seven-day shadow. Zero candidates means enforcement was unexercised,
+not evidence of effectiveness or absence of FP. Do not widen to the fleet from
+this one resource's result. Withdraw by changing only the row mode and reload;
+keep the global default shadow and the measurements.
+
 Layer 7 traffic shaping: local admission, Redis rate/burst signals, expensive
 resource guard, and IP/identity ban. Local admission runs before WAF body scan,
 verified/whitelist exits, Redis ban lookup, and class dispatch.
