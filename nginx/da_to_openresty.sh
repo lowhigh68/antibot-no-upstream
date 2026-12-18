@@ -44,6 +44,7 @@
 #   sudo bash da_to_openresty.sh --install-hooks
 #   sudo bash da_to_openresty.sh --user U --domain D --remove
 #   sudo bash da_to_openresty.sh --reconcile        (cron 1 phut, xem duoi)
+#   sudo bash da_to_openresty.sh --fix-hairpin      (ap rule DNAT neu NAT hong)
 # ============================================================
 
 set -uo pipefail
@@ -70,6 +71,7 @@ INSTALL_HOOKS=false
 DO_REMOVE=false
 IMPORT_GOODBOTS=false
 DO_RECONCILE=false
+DO_FIX_HAIRPIN=false
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -81,6 +83,7 @@ while [[ $# -gt 0 ]]; do
         --import-goodbots) IMPORT_GOODBOTS=true; shift ;;
         --remove)        DO_REMOVE=true;     shift   ;;
         --reconcile)     DO_RECONCILE=true;  shift   ;;
+        --fix-hairpin)   DO_FIX_HAIRPIN=true; shift  ;;
         *) shift ;;
     esac
 done
@@ -319,7 +322,8 @@ LEOF
     }
 
     # AntiBot da chay 1 lan o lan vao dau (server-level access_by_lua).
-    # Named location = static MISS, sap vao Apache/PHP. Khong cham diem lai.
+    # Named location = internal redirect → access phase chay LAI → tat o day
+    # de khong cham diem 2 lan cho cung 1 request.
     location @static_backend {
         access_by_lua_block { return; }
         access_log off;
@@ -1046,6 +1050,93 @@ reconcile() {
     test_and_reload
 }
 
+# ── HAIRPIN NAT ───────────────────────────────────────────────
+# May nam sau NAT 1-1 thuong KHONG tu ket noi duoc toi IP public cua chinh no
+# (thiet bi bien khong ho tro hairpin). Nginx, conf, DNS deu dung — nhung
+# DirectAdmin kiem tra ACME bang cach TU FETCH tu chinh server, nen no chet:
+#   letsencrypt.sh → "No domains pointing to this server..."
+#   log DA co duration= la boi so tron cua 30 giay (timeout moi host)
+#   curl http://<domain>/ TU SERVER → timeout ngay o "Trying <IP>:80"
+#   NHUNG curl -H "Host: <domain>" http://127.0.0.1/ → 200
+#
+# CHI chay o lan chay DAY DU (khong co --domain). Hook DA luon goi kem --domain
+# nen ham nay khong bao gio dung toi bang NAT trong van hanh thuong ngay.
+# Mac dinh CHI CANH BAO; phai them --fix-hairpin moi thuc su ap rule.
+
+# Do KET NOI TCP, khong do noi dung HTTP. Chi ma 7 (khong ket noi duoc) va 28
+# (het gio) moi la hairpin hong. Server tra 444/dong ket noi (curl 52) hay bat
+# ky ma HTTP nao deu chung minh goi tin DA quay ve duoc chinh may nay.
+hairpin_reachable() {
+    local rc=0
+    curl -s -o /dev/null --connect-timeout 5 --max-time 10 "http://$1/" 2>/dev/null || rc=$?
+    [ "$rc" -ne 7 ] && [ "$rc" -ne 28 ]
+}
+
+check_hairpin() {
+    [ -n "$FILTER_DOMAIN" ] && return 0
+    command -v iptables >/dev/null 2>&1 || return 0
+
+    local iface localip pubip fqdn
+    iface=$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')
+    [ -z "$iface" ] && return 0
+    localip=$(ip -4 addr show "$iface" 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1)
+    [ -z "$localip" ] && return 0
+
+    # IP public lay tu DNS CONG KHAI cua hostname — KHONG dung api.ipify.org.
+    # ipify tra ve IP DI RA (SNAT egress); voi NAT 1-1 thi IP VAO (DNAT inbound)
+    # co the KHAC. Dung nham se tao rule khong bao gio khop, va trieu chung y het
+    # nhu chua sua gi. Da xay ra that tren cloud168-123 (.100 vs .123).
+    fqdn=$(hostname -f 2>/dev/null)
+    command -v dig >/dev/null 2>&1 || { info "Hairpin: thieu 'dig', bo qua kiem tra"; return 0; }
+    pubip=$(dig +short "$fqdn" A @8.8.8.8 2>/dev/null | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$' | tail -1)
+    [ -z "$pubip" ] && { warn "Hairpin: khong phan giai duoc $fqdn — bo qua"; return 0; }
+
+    # IP public nam tren card mang → khong phai NAT → rule DNAT se sai, dung lai.
+    ip -4 addr show | grep -qwF "$pubip" && return 0
+
+    # Rule cu tro sai IP? Chinh la loi da mat nhieu thoi gian truy vet.
+    local stale
+    stale=$(iptables -t nat -S OUTPUT 2>/dev/null \
+            | grep -- "--to-destination ${localip}" | grep -v -- "-d ${pubip}/" || true)
+    [ -n "$stale" ] && warn "Hairpin: co rule DNAT tro SAI IP (public that = ${pubip}):
+${stale}"
+
+    hairpin_reachable "$pubip" && return 0
+
+    if ! $DO_FIX_HAIRPIN || $DRY_RUN; then
+        warn "Hairpin HONG: server khong tu ket noi duoc toi ${pubip}."
+        warn "  → ACME/letsencrypt se timeout va bao 'No domains pointing to this server'."
+        warn "  → Chay lai voi --fix-hairpin de ap rule DNAT ${pubip} → ${localip}."
+        return 0
+    fi
+
+    if iptables -t nat -C OUTPUT -d "$pubip" -j DNAT --to-destination "$localip" 2>/dev/null; then
+        info "Hairpin: rule da ton tai"
+    else
+        iptables -t nat -A OUTPUT -d "$pubip" -j DNAT --to-destination "$localip" \
+            && ok "Hairpin: da ap rule DNAT ${pubip} → ${localip}" \
+            || { fail "Hairpin: ap rule that bai"; return 0; }
+    fi
+
+    # Giu qua reboot va `csf -r`. grep -F de khong ghi trung khi chay lai.
+    # Khong co CSF thi KHONG co cho ben vung: rule chi song toi lan reboot ke
+    # tiep — phai noi ro, khong de loi ghi file troi qua im lang.
+    local rule="iptables -t nat -A OUTPUT -d ${pubip} -j DNAT --to-destination ${localip}"
+    if [ ! -d /etc/csf ]; then
+        warn "Hairpin: khong co /etc/csf — rule CHI ton tai toi lan reboot ke tiep."
+        warn "  → Tu luu bang co che firewall cua may: ${rule}"
+    elif ! grep -qF -- "$rule" /etc/csf/csfpre.sh 2>/dev/null; then
+        [ -f /etc/csf/csfpre.sh ] || printf '#!/bin/bash\n' > /etc/csf/csfpre.sh
+        echo "$rule" >> /etc/csf/csfpre.sh
+        chmod +x /etc/csf/csfpre.sh
+        ok "Hairpin: da ghi rule vao /etc/csf/csfpre.sh"
+    fi
+
+    hairpin_reachable "$pubip" \
+        && ok "Hairpin: nghiem thu OK" \
+        || warn "Hairpin: van chua thong — kiem tra thu cong"
+}
+
 # ═══════════════════════════════════════════════════════════════
 # MAIN
 # ═══════════════════════════════════════════════════════════════
@@ -1068,6 +1159,8 @@ $QUIET || {
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo ""
 }
+
+check_hairpin
 
 USERS_OK=0; ERRORS=0
 
