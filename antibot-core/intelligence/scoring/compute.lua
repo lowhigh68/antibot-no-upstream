@@ -30,7 +30,7 @@ local DEFAULT_WEIGHTS = {
     -- Day la huong DUY NHAT header duoc phep anh huong diem: lam TANG. Gia tri
     -- header KHONG BAO GIO duoc doc de dat `ctx.ip` — xem `core/proxy_origin.lua`.
     proxy_spoof         = 30,
-    behavior_score      = 20,
+    behavior_score      = 0, -- shadow: measure bhv against rown before promotion
     session_flag        = 20,
     graph_flag          = 20,
 

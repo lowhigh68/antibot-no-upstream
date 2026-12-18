@@ -68,6 +68,7 @@ local function ct_family(ct)
     if base == "multipart/form-data"                then return "multipart" end
     if base:match("[/+]xml$") then return "xml" end
     if base:match("[/+]json$") then return "json" end
+    if base:match("^text/") then return "text" end
     return "other"
 end
 _M.ct_family = ct_family

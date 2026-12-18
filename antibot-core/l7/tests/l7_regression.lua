@@ -1967,7 +1967,11 @@ fake_ngx.shared.antibot_cache = Dict.new()
 local pj1 = pcctx("one", "198.51.100.91", "ja3-x")
 local pj2 = pcctx("two", "198.51.100.91", "ja3-x")
 principal_churn.before(pj1); principal_churn.admit(pj1)
-principal_churn.before(pj2); principal_churn.admit(pj2)
+principal_churn.before(pj2)
+cfg.principal_churn.mode = "enforce"
+principal_churn.admit(pj2)
+eq(pj2.decision_scope, "ip_ja3", "JA3 churn ledger preserves compound scope")
+cfg.principal_churn.mode = "shadow"
 eq(pj2.principal_churn_ip_count, 2,
    "late JA3 observe khong dem doi principal tren IP")
 eq(pj2.principal_churn_ja3_count, 2,

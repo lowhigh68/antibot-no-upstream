@@ -14,8 +14,8 @@ Deployment snapshots the managed Lua tree and nginx.conf before rsync and
 restores both on pre-reload failure (checksum comparison). This is disk
 rollback, not an atomic transaction spanning Redis, Apache or policy stores.
 Generator/default/hostname template drift is reported, not automatically
-installed over node-specific settings. Domain nginx logs are covered by the
-repository logrotate file; validate duplicate ownership against host-local
+installed over node-specific settings. Domain nginx logs are NOT added to the
+repository logrotate file pending validation of DA tally and duplicate ownership against host-local
 rotation configuration before deploying. No production deployment is implied.
 
 Deliberately unchanged: JA3 probe mode, disabled beacon, zero-weight swarm

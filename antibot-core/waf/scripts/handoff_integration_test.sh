@@ -9,7 +9,9 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir "$work/logs" "$work/empty"
-ln -s "$SRC" "$work/antibot"
+mkdir -p "$work/antibot/core"
+cp "$SRC/core/request_handoff.lua" "$work/antibot/core/"
+chmod -R a+rX "$work"
 cat > "$work/nginx.conf" <<EOF
 worker_processes 1;
 pid nginx.pid;

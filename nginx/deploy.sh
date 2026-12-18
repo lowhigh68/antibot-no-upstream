@@ -50,7 +50,7 @@ TMPD=$(mktemp -d) || { echo "khong tao duoc thu muc tam"; exit 1; }
 chmod 700 "$TMPD"
 DEPLOY_PENDING=0
 deploy_finish() {
-    local result=$?
+    local result=${1:-$?}
     if [ "$DEPLOY_PENDING" = 1 ]; then
         if ! deploy_restore "$TMPD/release-before" "$TARGET_DIR" \
             /usr/local/openresty/nginx/conf/nginx.conf; then
@@ -242,7 +242,9 @@ if [ -x "$RESTY" ] && [ -x "$REPO_DIR/antibot-core/waf/scripts/run.sh" ]; then
         redis-cli -p "$RTEST_PORT" SHUTDOWN NOSAVE >/dev/null 2>&1 || kill "$RTEST_PID" 2>/dev/null || :
         RTEST_PID=""
     }
-    trap rtest_stop EXIT INT TERM
+    trap 'result=$?; rtest_stop; deploy_finish "$result"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     if ! "$REPO_DIR/antibot-core/waf/scripts/run.sh"; then
         rtest_stop
@@ -255,7 +257,8 @@ if [ -x "$RESTY" ] && [ -x "$REPO_DIR/antibot-core/waf/scripts/run.sh" ]; then
         fi
     fi
     rtest_stop
-    trap - EXIT INT TERM
+    trap deploy_finish EXIT
+    trap - INT TERM
 fi
 
 # Actor/q2 is now the only automatic durable-sentence namespace.  Runtime
@@ -298,6 +301,7 @@ DEPLOY_PENDING=1
 # Node-specific vhosts are not overwritten by this Lua deployment. Report
 # drift explicitly so generator/template updates cannot silently be missed.
 for managed in da_to_openresty.sh default.conf hostname.conf; do
+    [ -f "$REPO_DIR/nginx/$managed" ] || continue
     installed="/usr/local/openresty/nginx/conf/$managed"
     [ "$managed" != da_to_openresty.sh ] || installed="/usr/local/openresty/nginx/conf/scripts/$managed"
     if ! cmp -s "$REPO_DIR/nginx/$managed" "$installed"; then

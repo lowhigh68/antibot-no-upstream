@@ -7,6 +7,17 @@ local pass, fail = 0, 0
 local function check(value, label)
     if value then pass = pass + 1 else fail = fail + 1; io.stderr:write("FAIL: " .. label .. "\n") end
 end
+-- Pin the rollout policy independently of the behavior producer contract.
+do
+    local f = assert(io.open(src .. "intelligence/scoring/compute.lua"))
+    local scoring = f:read("*a"); f:close()
+    check(scoring:match("behavior_score%s*=%s*0%s*,") ~= nil,
+          "behavior stays shadow until measured promotion")
+    f = assert(io.open(src .. "async/logger.lua"))
+    local logging = f:read("*a"); f:close()
+    check(logging:find('" bhv=" .. tostring(ctx.behavior_score', 1, true) ~= nil,
+          "behavior telemetry is logged independently of its zero weight")
+end
 local pattern = dofile(src .. "detection/behavior/rate_pattern.lua")
 local behavior = dofile(src .. "detection/behavior/behavior_score.lua")
 local ctx = {timing = {delta = 0.01}, session_flag = 1}
@@ -16,7 +27,7 @@ ctx.timing.delta = 2; pattern.run(ctx); behavior.run(ctx)
 check(ctx.behavior_score == 0, "normal timing contributes zero")
 local routes = dofile(src .. "waf/routes.lua")
 local body = dofile(src .. "waf/body_core.lua")
-for _, ct in ipairs({"application/json", "application/ld+json; charset=utf-8", "application/soap+xml", "text/xml"}) do
+for _, ct in ipairs({"text/plain", "application/json", "application/ld+json; charset=utf-8", "application/soap+xml", "text/xml"}) do
     check(routes.ct_family(ct) == body.ct_family(ct), "media family agrees: " .. ct)
 end
 local actors = dofile(src .. "admin/actor_bans.lua")

@@ -242,8 +242,9 @@ get_subdomains() {
 
 # ── Static file fast path (shared across HTTP and HTTPS) ─────
 # File tồn tại trên disk → nginx serve + cache 7 ngày (không qua Apache).
-# File không tồn tại      → 404 ở nginx ~1ms (không route qua WordPress 4s).
-# Giải phóng PHP-FPM worker khỏi việc xử lý 404 static file qua .htaccess.
+# File không tồn tại      → fallback @static_backend → Apache (.htaccess rewrite).
+#   (Trước đây `=404` tại nginx: nhanh nhưng làm vỡ site có .htaccess rewrite
+#    asset vào thư mục con — sự cố mhs.vn 2026-09-22, Botble/Laravel.)
 # Antibot vẫn chạy trong access_by_lua (ở server level) — detect bot quét asset.
 #
 # Deviation từ DA default (dùng @backend fallback): aggressive hơn vì:
@@ -258,12 +259,79 @@ get_subdomains() {
 #     để proxy về Apache/PHP. File .xml/.txt/.json tĩnh thật (manifest/ads.txt…)
 #     vẫn được Apache serve đúng, chỉ không nginx-cache — volume thấp, chấp nhận.
 static_fastpath() {
+    # ── ACME challenge: BAT BUOC bypass AntiBot ──────────────────────────
+    # Validation server cua Let's Encrypt khong chay JS, khong co JA3 trinh
+    # duyet that, khong cookie → bi cham diem nhu bot la va bi chan/challenge.
+    # Trieu chung: "FAILED HTTP CHECKS" tren TOAN BO host trong trang ACME cua
+    # DA, ke ca chinh domain goc. Voi admin_ssl_cert_on_create=1 thi DA tu xin
+    # cert theo lich poll ⇒ hong hang loat, am tham.
+    #
+    # `^~` la bat buoc: no thang MOI regex location, dam bao khoi static ben
+    # duoi khong cuop mat. `access_by_lua_block { return; }` vo hieu hoa AntiBot
+    # o tang location — dung mau da dung cho /antibot/verify.
+    #
+    # DOC THANG TU DIA, KHONG proxy ve Apache. DirectAdmin ghi MOI token ACME
+    # (moi domain, moi SAN) vao thu muc dung chung /var/www/html/.well-known/
+    # acme-challenge/, va Apache co Alias toan cuc anh xa duong nay cua MOI
+    # vhost ve do. Bang chung: hostname.conf do chinh DA sinh ra dung
+    # `root /var/www/html/`. → KHONG dung public_html cua domain.
+    #
+    # Vi sao KHONG proxy_pass (ca hai deu da xay ra tren production):
+    #   * Domain bat ep HTTPS (hoac WordPress siteurl https://) → Apache tra
+    #     301 cho chinh duong challenge; chua co cert thi https:// roi vao
+    #     default_server `return 444` → validation chet.
+    #   * Block HTTPS goi `static_fastpath https` (location / di :8081) nhung
+    #     khoi ACME lai proxy ve :8080 → Apache thay request khong phai HTTPS
+    #     → 301 lai sang https → lap vo han.
+    # Doc tu dia: hop HTTP dau tien tra 200 ngay, khong phu thuoc scheme.
+    #
+    # Ham nay duoc goi trong CA HAI block HTTP va HTTPS nen chi can viet 1 lan.
     cat << 'LEOF'
-    location ~* \.(js|css|png|jpg|jpeg|gif|svg|webp|woff2?|ttf|eot|otf|ico|map|mp4|webm|mp3|ogg|ogv|m4a|m4v|pdf|zip|7z|rar|tgz|gz|htc)$ {
-        try_files $uri =404;
+    location ^~ /.well-known/acme-challenge/ {
+        access_by_lua_block { return; }
+        access_log   off;
+        root         /var/www/html;
+        default_type text/plain;
+        try_files    $uri =404;
+    }
+LEOF
+    # Fallback ve Apache khi file KHONG co tren disk (giong DA default @backend).
+    # Bat buoc cho site co .htaccess rewrite vao thu muc con (Laravel/Botble
+    # dat source trong public_html, asset nam o public_html/public/...):
+    # `=404` o day tra 404 ma request khong bao gio toi duoc .htaccess.
+    local backend proxy_ssl="" fwd_proto
+    if [ "${1:-http}" = "https" ]; then
+        backend="https://${APACHE_HTTPS}"
+        proxy_ssl='        proxy_ssl_server_name on;
+        proxy_ssl_name        $host;
+        proxy_ssl_verify      off;'
+        fwd_proto="https"
+    else
+        backend="http://${APACHE_HTTP}"
+        fwd_proto='$scheme'
+    fi
+    cat << LEOF
+    location ~* \.(js|css|png|jpg|jpeg|gif|svg|webp|woff2?|ttf|eot|otf|ico|map|mp4|webm|mp3|ogg|ogv|m4a|m4v|pdf|zip|7z|rar|tgz|gz|htc)\$ {
+        try_files \$uri @static_backend;
         expires 7d;
         add_header Cache-Control "public, immutable";
         access_log off;
+    }
+
+    # AntiBot da chay 1 lan o lan vao dau (server-level access_by_lua).
+    # Named location = static MISS, sap vao Apache/PHP. Khong cham diem lai.
+    location @static_backend {
+        access_by_lua_block { return; }
+        access_log off;
+        proxy_pass ${backend};
+${proxy_ssl}
+        proxy_set_header Host              \$host;
+        proxy_set_header X-Client-IP       \$remote_addr;
+        proxy_set_header X-Forwarded-For   \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto ${fwd_proto};
+        proxy_set_header X-Forwarded-Host  \$host;
+        proxy_set_header X-Forwarded-Port  \$server_port;
+        proxy_hide_header Upgrade;
     }
 LEOF
 }
@@ -399,7 +467,7 @@ server {
     }
 
 $(antibot_locations)
-$(static_fastpath)
+$(static_fastpath http)
 ${mail_loc}
     location / {
         proxy_buffering off;
@@ -498,7 +566,7 @@ server {
     }
 
 $(antibot_locations)
-$(static_fastpath)
+$(static_fastpath https)
 ${mail_loc}
     location / {
         proxy_buffering       off;
@@ -526,6 +594,100 @@ ${mail_loc}
 HTTPSEOF
     elif is_ssl_on "$has_ssl"; then
         warn "  SSL flag set but cert not found: ${DA_DATA_DIR}/${user}/domains/${cert_domain}.cert.combined"
+    fi
+
+    # ── WEBMAIL: mail.<domain> → redirect ve Roundcube tren hostname ─────
+    #
+    # GIU NGUYEN co che mac dinh cua DirectAdmin (redirect, khong phuc vu
+    # Roundcube truc tiep duoi mail.<domain>). Ly do phai tu sinh block:
+    # DA xu ly mail.<domain> bang "vhost mac dinh cua Apache" + rewrite ke
+    # thua qua `RewriteOptions inherit` (token USE_HOSTNAME_FOR_ALIAS trong
+    # virtual_host2.conf). Nhung OpenResty dung TRUOC Apache, nen hostname
+    # khong khop server_name nao se roi vao default_server trong default.conf
+    # — noi dang `return 444` (dong ket noi, khong tra byte HTTP nao). Request
+    # KHONG BAO GIO toi duoc Apache de rewrite cua DA duoc chay.
+    #
+    # CHI `mail.` — KHONG co `webmail.`: letsencrypt_list mac dinh la
+    # www:mail:ftp:pop:smtp, va dns_a.conf mac dinh khong sinh ban ghi A cho
+    # `webmail`. Khai bao webmail.<domain> se hong ca hai dau: hostname khong
+    # phan giai, va cert khong phu ten do → canh bao SSL.
+    # Muon them `webmail` thi phai lam DU 3 buoc, dung thu tu:
+    #   echo "webmail=|IP|" >> /usr/local/directadmin/data/templates/custom/dns_a.conf
+    #   da config-set letsencrypt_list www:mail:ftp:pop:smtp:webmail
+    #   cap lai cert cho tung domain
+    # rồi mới them vao server_name.
+    if [ "$is_sub" = "0" ]; then
+        local srv_host
+        srv_host=$(hostname -f)
+
+        cat << MAILEOF
+
+# ── WEBMAIL redirect (mail.${fqdn}) ──────────────────────────
+server {
+    listen 0.0.0.0:80;
+    server_name mail.${fqdn};
+    access_log off;
+
+    # BAT BUOC: mail.<domain> nam trong letsencrypt_list nen LE validate
+    # http-01 tren CHINH hostname nay. Redirect vo dieu kien o day = cert
+    # khong the gia han sau 90 ngay, va trieu chung xuat hien dung luc
+    # khong ai nho da sua gi. Token nam o thu muc chung cua DA — xem chu
+    # thich trong static_fastpath().
+    location ^~ /.well-known/acme-challenge/ {
+        access_by_lua_block { return; }
+        access_log   off;
+        root         /var/www/html;
+        default_type text/plain;
+        try_files    \$uri =404;
+    }
+
+    location / {
+        return 301 https://${srv_host}/roundcube/;
+    }
+}
+MAILEOF
+
+        # Block 443 CHI sinh khi cert THUC SU phu mail.<domain>.
+        # Sinh block voi cert sai ten con te hon khong sinh: trinh duyet van
+        # canh bao, ma nhin config lai tuong da xong roi di tim cho khac.
+        # Chap nhan CA HAI dang SAN:
+        #   DNS:mail.<domain>   — fallback http-01 cua DA
+        #   DNS:*.<domain>      — wildcard dns-01, la duong DA THU TRUOC khi
+        #                         zone nam local. Thieu nhanh nay se bo qua
+        #                         oan hang loat domain.
+        if has_ssl_cert "$user" "$cert_domain" && \
+           openssl x509 -in "$ssl_cert" -noout -text 2>/dev/null \
+             | grep -qE "DNS:(mail\.|\*\.)${fqdn//./\\.}"; then
+            cat << MAILSSLEOF
+server {
+    listen 0.0.0.0:443 ssl;
+    http2 on;
+    server_name mail.${fqdn};
+
+    ssl_certificate     ${ssl_cert};
+    ssl_certificate_key ${ssl_key};
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+    ssl_session_cache   shared:SSL:10m;
+    ssl_session_timeout 10m;
+
+    # Bat buoc, dung quy tac "HOAC moi server deu khai bao, HOAC khong server
+    # nao" — xem chu thich dai trong block HTTPS o tren (su co aramex.vn).
+    ssl_client_hello_by_lua_block {
+        require("antibot.transport.tls.ja3").capture()
+    }
+    ssl_certificate_by_lua_block {
+        require("antibot.transport.tls.ja3s").capture()
+    }
+
+    # CHI redirect — khong proxy, khong docroot, khong chay AntiBot.
+    access_log off;
+    return 301 https://${srv_host}/roundcube/;
+}
+MAILSSLEOF
+        else
+            warn "  mail.${fqdn}: cert chua phu SAN mail. — bo qua block 443"
+        fi
     fi
 }
 
@@ -625,7 +787,15 @@ process_user() {
 
     # Xóa conf cũ trước khi generate mới
     # Tránh conf domain đã xóa còn sót lại gây conflict
-    if ! $DRY_RUN; then
+    # `rm -f` chi an toan khi vong lap ben duoi sinh lai TOAN BO domain cua user.
+    # Voi FILTER_DOMAIN, vong lap `continue` qua moi domain khong khop — don truoc
+    # roi khong sinh lai = cac domain khac cua user BIEN MAT khoi nginx, va
+    # `--reconcile` se reload dung cau hinh khuyet do.
+    #   khong tham so  → don (sinh lai het)
+    #   --user X       → don (van duyet tron domains.list cua X)
+    #   --domain Y     → KHONG don (chi sinh lai Y)
+    # Xoa domain/subdomain da co duong rieng: hook `*_destroy_post` goi --remove.
+    if ! $DRY_RUN && [ -z "$FILTER_DOMAIN" ]; then
         local clean_dir="${OR_USER_DIR}/${user}/domains"
         if [ -d "$clean_dir" ]; then
             rm -f "${clean_dir}"/*.conf

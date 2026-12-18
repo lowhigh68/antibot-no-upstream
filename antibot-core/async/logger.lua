@@ -1487,7 +1487,7 @@ function _M.run(ctx)
         origin_str,
         circuit_str
     )
-    line = line .. endpoint_str .. automation_str
+    line = line .. endpoint_str .. automation_str .. " bhv=" .. tostring(ctx.behavior_score or "-")
         .. automation_concurrency_str .. principal_churn_str
         .. dynamic_guard_str .. operator_str
         .. shared_ip_str .. proxy_str .. actor_str .. ban_str
