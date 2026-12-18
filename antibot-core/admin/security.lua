@@ -248,6 +248,13 @@ function _M.validate_payload(req, body_size)
     end
     local action = req.action
     if type(action) ~= "string" then return false, "action must be a string" end
+    if action == "unban_actor" then
+        local valid = type(req.host) == "string" and #req.host <= 253
+            and req.host:match("^[a-z0-9_.%-]+$")
+            and type(req.id) == "string" and #req.id == 32
+            and req.id:match("^[0-9a-f]+$")
+        return valid and true or false, "invalid actor scope"
+    end
 
     if SIMPLE_ACTIONS[action] then return true end
     if IP_ACTIONS[action] then

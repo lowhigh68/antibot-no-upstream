@@ -48,7 +48,21 @@ GOODBOT_NAMES=()
 # symlink va ghi de file do bang quyen root.
 TMPD=$(mktemp -d) || { echo "khong tao duoc thu muc tam"; exit 1; }
 chmod 700 "$TMPD"
-trap 'rm -rf "$TMPD"' EXIT
+DEPLOY_PENDING=0
+deploy_finish() {
+    local result=$?
+    if [ "$DEPLOY_PENDING" = 1 ]; then
+        if ! deploy_restore "$TMPD/release-before" "$TARGET_DIR" \
+            /usr/local/openresty/nginx/conf/nginx.conf; then
+            echo "CRITICAL: rollback failed; retained snapshot at $TMPD" >&2
+            return 1
+        fi
+        echo "Restored previous Lua tree and nginx.conf; no new reload issued."
+    fi
+    rm -rf "$TMPD"
+    return "$result"
+}
+trap deploy_finish EXIT
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -277,6 +291,19 @@ fi
 echo "    $_actor_preflight"
 
 echo "[4] Sync core folder..."
+source "$REPO_DIR/nginx/deploy_transaction.sh"
+deploy_snapshot "$TMPD/release-before" "$TARGET_DIR" \
+    /usr/local/openresty/nginx/conf/nginx.conf
+DEPLOY_PENDING=1
+# Node-specific vhosts are not overwritten by this Lua deployment. Report
+# drift explicitly so generator/template updates cannot silently be missed.
+for managed in da_to_openresty.sh default.conf hostname.conf; do
+    installed="/usr/local/openresty/nginx/conf/$managed"
+    [ "$managed" != da_to_openresty.sh ] || installed="/usr/local/openresty/nginx/conf/scripts/$managed"
+    if ! cmp -s "$REPO_DIR/nginx/$managed" "$installed"; then
+        echo "WARNING: nginx template/generator drift: $installed (not overwritten; review node-specific settings)" >&2
+    fi
+done
 rsync -avz --delete "$SOURCE_DIR" "$TARGET_DIR"
 
 # This script is intentionally outside antibot-core, hence outside the rsync
@@ -893,6 +920,7 @@ echo "[5] nginx -t..."
 if [ $DO_RELOAD -eq 1 ]; then
     echo "[6] Reload..."
     "$NGINX" -s reload
+    DEPLOY_PENDING=0
     # MOC THOI GIAN DEPLOY, ghi SAU khi reload thanh cong.
     #
     # Cac script do TRUOC/SAU tung lay mtime cua mot file trong cay da deploy
@@ -918,6 +946,7 @@ if [ $DO_RELOAD -eq 1 ]; then
     echo "    moc shadow -> /etc/antibot/og.deploy_ts + /etc/antibot/rwb.deploy_ts"
 else
     echo "[6] Bo qua reload (--no-reload)"
+    DEPLOY_PENDING=0
 fi
 
 # ---------------------------------------------------------------------------

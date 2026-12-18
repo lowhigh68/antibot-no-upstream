@@ -1,5 +1,17 @@
 # enforcement/
 
+## Current persistence contract (2026-12-18)
+
+`init.run` calls `engine.run`, `explain.run`, then `ban.run` for blocks or
+`challenge.run` for challenges. Do not call the historical serve/write names.
+Durable quarantine uses signed host-bound actors and q2/q2hit/q2v/q2ctx keys,
+with 300/3600/86400-second escalation. The legacy `ttl.ban_steps` table is not
+the authoritative actor escalation policy. Current thresholds belong in code
+configuration; historical numeric copies below must not be edited as runtime
+settings. Without a valid actor, a request verdict still applies, but durable
+persistence must not fall back to punishing a shared IP/UA identity.
+
+
 Decision + action. Last layer in pipeline. Maps `ctx.score` → action (allow/monitor/challenge/block), serves PoW challenge, writes ban entries.
 
 ## Purpose

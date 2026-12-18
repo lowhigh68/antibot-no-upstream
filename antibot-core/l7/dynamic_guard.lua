@@ -345,8 +345,8 @@ local function query_source(ctx, fallback)
     end
 
     -- Label aggregate/shared populations so their distribution can be split
-    -- from direct clients during analysis.  This module has no verdict while
-    -- query churn is telemetry-only.
+    -- from direct clients during analysis. Aggregate sources remain observation
+    -- only: a shared edge is not a client for selective enforcement.
     local collective = ctx and (ctx.ip_is_aggregate == true
         or ctx.ip_shared_verified == true)
     return fallback, collective and "aggregate" or "ip"
@@ -459,6 +459,7 @@ local function observe_query_churn(dict, ctx, c, scope, source, t)
     if min_ratio < 0 then min_ratio = 0 end
     if min_ratio > 1 then min_ratio = 1 end
     local selective = candidate
+        and ctx.ip_is_aggregate ~= true
         and eligible_num ~= nil
         and eligible_num >= min_eligible
         and exclusive_ratio ~= nil
@@ -968,6 +969,9 @@ local function reject(ctx, c, cause, status)
     })
     if status == 429 or status == 503 then
         local retry_after = c.retry_after or 3
+        if cause == "query_churn" then
+            retry_after = (c.query_churn or {}).selective_retry_after or retry_after
+        end
         if cause == "resource_work_budget"
            and type(c.resource_work_budget) == "table" then
             retry_after = c.resource_work_budget.retry_after or retry_after
@@ -1080,11 +1084,12 @@ function _M.admit(ctx)
     local miss_bypass = static_miss(ctx)
         and c.static_miss_concurrency ~= "enforce"
     if miss_bypass then ctx.dynamic_guard_static_miss_bypass = true end
+    local client_bypass = miss_bypass or ctx.ip_is_aggregate == true
 
     local slots = {}
     local degraded = false
     local tenant_slot, server_slot, total_slot, auth_slot, err
-    if not miss_bypass and tenant_mode ~= "off" and tenant_limit > 0 then
+    if not client_bypass and tenant_mode ~= "off" and tenant_limit > 0 then
         tenant_slot, err = acquire(dict,
             "dg:tenant:" .. scope .. ":" .. source,
             "tenant", tenant_limit, c, t)
@@ -1097,7 +1102,7 @@ function _M.admit(ctx)
         if err then degraded = true; log_dict_error("tenant_ttl", err) end
     end
 
-    if not miss_bypass and server_mode ~= "off" and server_limit > 0 then
+    if not client_bypass and server_mode ~= "off" and server_limit > 0 then
         server_slot, err = acquire(dict,
             "dg:server:" .. source, "server", server_limit, c, t)
         if not server_slot then
@@ -1186,7 +1191,7 @@ function _M.admit(ctx)
     -- phai bo qua CA observe va CA log-phase cost; chi ha verdict van lam ban
     -- state giong loi concurrency vua sua.
     local spray = false
-    if not miss_bypass then
+    if not client_bypass then
         spray = observe_paths(dict, ctx, c, scope, source, t)
     end
     local spray_spec = type(c.path_spray) == "table" and c.path_spray or {}
@@ -1197,8 +1202,8 @@ function _M.admit(ctx)
         or spray_spec.mode or "off")
     if spray then add("path_spray", spray_mode) end
 
-    -- Query churn is independent from URI diversity.  Phase 1 only records
-    -- qch/qcd for a real-user distribution; it never adds a cause or verdict.
+    -- Query churn is independent from URI diversity. The raw distribution is
+    -- observed; only the separately configured selective candidate may reject.
     -- Static misses are excluded so broken asset fan-out does not pollute it.
     if not miss_bypass then
         observe_query_churn(dict, ctx, c, scope, source, t)
@@ -1312,7 +1317,7 @@ local function record_path_cost(dict, ctx, c, up, t)
     -- Static-miss khong tham gia path-spray state. Dat gate tai day, khong dat
     -- quanh toan bo log-phase block: upstream-seconds cua no van la chi phi
     -- that va van phai day `pressure`/`server_pressure`.
-    if ctx.dynamic_guard_static_miss_bypass then return end
+    if ctx.dynamic_guard_static_miss_bypass or ctx.ip_is_aggregate == true then return end
     if not ctx.dynamic_guard_source or not ctx.dynamic_guard_scope then return end
     local spec = type(c.path_spray) == "table" and c.path_spray or {}
     -- Use the effective lane mode, not the global mode.  Otherwise an

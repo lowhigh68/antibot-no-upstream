@@ -172,6 +172,8 @@ lua_suite "$RESTY" "${ANTIBOT_SRC}tests/origin_guard_contract.lua" || rc=1
 echo
 echo "-- root pipeline contract --------------------------------"
 lua_suite "$RESTY" "${ANTIBOT_SRC}tests/pipeline_contract.lua" || rc=1
+lua_suite "$RESTY" "${ANTIBOT_SRC}tests/review_contract.lua" || rc=1
+sh_suite handoff_integration "$HERE/handoff_integration_test.sh" || rc=1
 
 echo "-- trusted proxy / Cloudflare provenance contract --------"
 lua_suite "$RESTY" "${ANTIBOT_SRC}tests/proxy_origin_contract.lua" || rc=1
@@ -471,4 +473,8 @@ echo
 echo "-- measure.sh (proxy proof + timestamp window) -----------"
 sh_suite measure_test "$HERE/measure_test.sh" || rc=1
 
+# Available only in the source checkout, not in the deployed Lua-only tree.
+if [ -f "${ANTIBOT_SRC}../nginx/deploy_transaction_test.sh" ]; then
+    sh_suite deploy_transaction "${ANTIBOT_SRC}../nginx/deploy_transaction_test.sh" || rc=1
+fi
 exit $rc

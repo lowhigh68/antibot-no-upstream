@@ -1,5 +1,24 @@
 # l7/
 
+## Current review contracts (2026-12-18)
+
+- `ip_is_aggregate` exempts tenant/client and server/client inflight, path-spray
+  attribution and selective query-churn rejection. Tenant/auth total capacity
+  gates remain active: protecting backend capacity is not an individual verdict.
+- Query churn observes all sources; selective mode may enforce on eligible,
+  non-aggregate sources. Its rejection uses `selective_retry_after`.
+- `principal_churn.before` observes before admission classification; enforcement
+  belongs to `admit`. `surge_guard.before` currently reserves no slot; late
+  `admit` owns capacity acquisition. Do not move it before local verdicts.
+- Principal axis `ip_ja3` records ledger scope `ja3`; other axes use `ip`.
+- Expensive-filter IP bans remain disabled. If enabled, they default to 300s
+  and are bounded to 3600s, matching the legacy IP-ban reader. These are not
+  durable actor bans (`q2:<canonical-host>:<actor-id>`).
+- See `automation_guard.lua`, `endpoint_guard.lua`, `operator_concurrency.lua`
+  and `dynamic_guard.lua` for current admission mechanisms; older identity-hash
+  persistence descriptions below do not describe the actor quarantine store.
+
+
 ## RWB canary, 2026-12-13
 
 `dynamic_guard.resource_work_budget.mode` remains `shadow`. The single

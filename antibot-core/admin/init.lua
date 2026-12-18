@@ -67,8 +67,8 @@ local function scan_keys(red, pattern, limit, max_iter)
     max_iter = max_iter or SCAN_MAX_ITER
     local iter = 0
     repeat
-        local res = red:scan(cursor, "MATCH", pattern, "COUNT", SCAN_COUNT)
-        if not res then break end
+        local res, err = red:scan(cursor, "MATCH", pattern, "COUNT", SCAN_COUNT)
+        if not res then results.error = err or "scan failed"; results.truncated = true; break end
         cursor = res[1]
         for _, k in ipairs(res[2]) do
             table.insert(results, k)
@@ -147,12 +147,14 @@ local function time_ago(ts)
 end
 
 local function mutation_target(req)
+    if req.action == "unban_actor" then return req.host .. ":" .. req.id end
     return req.ip or req.id or req.prefix or req.pattern or req.name
         or req.hash or "-"
 end
 
 local function mutation_before(red, req)
     local action = req.action
+    if action == "unban_actor" then return red:get("q2:" .. req.host .. ":" .. req.id) end
     if (action == "wl_ip_add" or action == "wl_ip_del") and req.ip then
         return red:get("wl:" .. req.ip)
     elseif action == "unban_ip" and req.ip then
@@ -224,6 +226,10 @@ local function handle_whitelist_api(principal)
         red:del("ban:manual:" .. req.ip)
         red:del("rep:" .. req.ip)
         result = {ok=true, msg="IP "..req.ip.." unbanned"}
+
+    elseif action == "unban_actor" then
+        local cleared, err = require("antibot.admin.actor_bans").clear(red, req.host, req.id)
+        result = {ok=cleared ~= nil, msg=err or "Actor unbanned on selected host"}
 
     elseif action == "unban_id" and req.id then
         local id = req.id
@@ -362,6 +368,8 @@ local function render_data()
     -- trên lạc quan chứ không phải bảo đảm. Chạm trần thì `truncated` bật và
     -- error.log có dòng WARN — đó là lúc nới tiếp.
     local ban_keys  = scan_keys(red, "ban:*",     40000, 800)
+    local actor_keys = scan_keys(red, "q2:*", 2000, 100)
+    local actor_rows, actor_error = require("antibot.admin.actor_bans").list(red, actor_keys)
     local rep_keys  = scan_keys(red, "rep:*",       500)
     local risk_keys = scan_keys(red, "risk:*",     5000)
     -- `rep:*` chỉ dùng để lấy 20 dòng mẫu cho tab Threats (vòng lặp dưới break
@@ -1007,6 +1015,9 @@ local function render_data()
         daily = arr(daily),
         ban_ip_list  = arr(ban_ip_list),
         ban_id_list  = arr(ban_id_list),
+        actor_bans = arr(actor_rows or {}),
+        actor_bans_capped = actor_keys.truncated and true or false,
+        actor_bans_error = actor_error or actor_keys.error,
         high_risk    = arr(high_risk),
         rep_ips      = arr(rep_ips),
         wl_ips       = arr(wl_ips),
@@ -1208,6 +1219,9 @@ tr:hover td{background:#1c2129}
 
   <!-- -->
   <div id="tab-bans" class="pane">
+    <h3>Actor bans by host</h3>
+    <div id="actor-ban-status"></div>
+    <table><thead><tr><th>Host</th><th>Actor</th><th>TTL</th><th>Reason</th><th>Action</th></tr></thead><tbody id="t-actor-bans"></tbody></table>
     <div class="card">
       <h2>🚫 Bans — nhóm theo IP <span id="ban-count" class="tag tag-red">0</span></h2>
       <div style="font-size:12px;color:var(--color-text-secondary);margin-bottom:10px">
@@ -2164,6 +2178,11 @@ function load(){
     // Giữ nguyên trang đang xem qua các lần tự nạp lại 60s — nhảy về trang 1
     // mỗi phút thì không ai đọc hết được 19 trang.
     renderBansPage(BANS.page)
+    setHTML('actor-ban-status', d.actor_bans_error ? 'Actor ban lookup failed' :
+      (d.actor_bans_capped ? 'Partial list: scan limit reached' : ''))
+    setHTML('t-actor-bans', (d.actor_bans||[]).map(function(r){
+      return `<tr><td>${esc(r.host)}</td><td class="mono">${esc(r.id)}</td><td>${fmtTTL(r.ttl_sec)}</td><td>${esc(r.reason)}</td><td><button class="btn btn-red" onclick="unbanActor('${r.host}','${r.id}')">Unban this host</button></td></tr>`
+    }).join('') || nodata(5))
 
     // Threats: rep IPs
     var rt=''
@@ -2354,6 +2373,14 @@ function banBadge(r){
   return '<span class="tag tag-red" style="font-size:9px">BANNED</span>'+hit
 }
 function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;')}
+
+function unbanActor(host,id){
+  if(!confirm('Unban actor on '+host+' only?')) return
+  fetch('/antibot-admin/wl',{method:'POST',credentials:'include',headers:adminHeaders(),
+    body:JSON.stringify({action:'unban_actor',host:host,id:id})}).then(function(r){
+      return r.json()
+    }).then(function(r){alert(r.msg||'Done');location.reload()})
+}
 
 function renderBansPage(page){
   var groups=BANS.groups, per=BANS.per

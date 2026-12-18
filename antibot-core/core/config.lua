@@ -1629,9 +1629,9 @@ _M.expensive_filter = {
     -- trừng phạt 24h ở ngưỡng chưa ai nhìn thấy dữ liệu là sai thứ tự.
     -- Hiệu chỉnh rồi mới bật:
     --   grep -oP 'xf_ipcombos=\K\d+' /var/log/antibot/antibot.log | sort -n | uniq -c
-    ban_enabled      = false,     -- true = ban 24h; false = chỉ 429 + đo
+    ban_enabled      = false,     -- true = short IP ban; false = chỉ 429 + đo
     ban_ip_combos    = 20,        -- distinct combo / IP / base / window → IP tự tố là crawler
-    ban_ttl          = 86400,     -- 24h
+    ban_ttl          = 300,       -- legacy IP ban: bounded to 3600s by reader contract
 }
 
 -- Fleet Detection (Distributed Web Scraping with Rotating IP Fleet).

@@ -1,5 +1,28 @@
 # CLAUDE.md
 
+## Review corrections, 2026-12-18
+
+The current executable pipeline is in `antibot-core/init.lua`: admission
+(including proxy restoration and IP-ban checks), WAF, common/access dispatch,
+class-specific detection and late capacity admission. There is no current
+STEPS_COMMON[0] contract. WAF trust exits use the full signal gate, not only
+waf_wp_path. Layer CLAUDE files now record reviewed contracts ahead of older
+historical descriptions; use code/config as authority for thresholds.
+
+Static-miss named redirects preserve accounting through core/request_handoff.
+Deployment snapshots the managed Lua tree and nginx.conf before rsync and
+restores both on pre-reload failure (checksum comparison). This is disk
+rollback, not an atomic transaction spanning Redis, Apache or policy stores.
+Generator/default/hostname template drift is reported, not automatically
+installed over node-specific settings. Domain nginx logs are covered by the
+repository logrotate file; validate duplicate ownership against host-local
+rotation configuration before deploying. No production deployment is implied.
+
+Deliberately unchanged: JA3 probe mode, disabled beacon, zero-weight swarm
+telemetry, inactive scoring knobs and historical generator copy. Their presence
+alone is not authorization to enable enforcement or delete operational assets.
+
+
 Behavioral guidelines to reduce common LLM coding mistakes. Merge with project-specific instructions as needed.
 
 **Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.

@@ -1,5 +1,14 @@
 # intelligence/
 
+## Current scoring contract (2026-12-18)
+
+IP reputation reads rep:<ip>, distinct from the learned ip_risk namespace.
+correlation_score/corr_score is not a live scoring input. The authoritative
+weight names and signal mappings are DEFAULT_WEIGHTS/get_signal in
+scoring/compute.lua, not historical tables below. This review does not activate
+unused fleet scoring settings or incomplete JA3 probe-derived signals.
+
+
 Score aggregation. Reads ctx flags from detection+l7+transport+core, computes `ctx.score`, identifies top contributing signals.
 
 ## Purpose

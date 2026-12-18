@@ -1,5 +1,13 @@
 # async/
 
+## Current maintenance contract (2026-12-18)
+
+memory_guard scans orphan sess:<fp> lists (not stats, nor sess:ck HLLs).
+risk_update uses a local IP_RISK_TTL=3600 for ip_risk, while identity risk uses
+cfg.ttl.risk. Logging levels differ by module: memory_guard scan failure uses
+WARN; security/error diagnostics must be checked against nginx log filtering.
+
+
 - 2026-12-13: RWB logs effective `rwbmode`, selected `rwbcanary`, selection
   reason `rwbsel`, and `rwbreject` for actual resource-work rejections. A
   `rwbwould=true` on a completed request remains telemetry, not proof of a

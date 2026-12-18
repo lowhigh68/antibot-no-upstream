@@ -1,5 +1,19 @@
 # core/
 
+## Current boundaries (2026-12-18)
+
+Admission restores proxy provenance before counters and IP ban checks.
+`site_scope.host` uses canonical server_name, not an arbitrary Host alias.
+`ip_scope.is_private` grants trust, not merely address classification: do not
+add CGNAT 100.64/10 or IPv4 link-local 169.254/16 as automatic LAN exemptions.
+IPv6 loopback/ULA/link-local handling exists; see ip_scope and ip_cidr.
+Header values are read for provenance, classification and trust; this is not
+an exclusively header-name pipeline. Redis writers extend beyond goodbot_seed.
+`request_handoff` preserves static-miss admission state across named redirects
+that clear ngx.ctx. Worker-local request-pointer + start-time keys are consumed
+once in log phase, bounded to 8192 entries/300s, with no Redis/client key.
+
+
 - 2026-12-13: RWB keeps its global `shadow` default. Its sole `canaries` row
   selects local node + selected Nginx site + DA docroot suffix + resource ID.
   It is safe to distribute the same config through Git to all nodes: only

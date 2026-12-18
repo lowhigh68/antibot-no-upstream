@@ -66,8 +66,8 @@ local function ct_family(ct)
     base = base:gsub("^%s+", ""):gsub("%s+$", "")
     if base == "application/x-www-form-urlencoded" then return "urlencoded" end
     if base == "multipart/form-data"                then return "multipart" end
-    if base == "text/xml" or base == "application/xml" then return "xml" end
-    if base == "application/json"                   then return "json" end
+    if base:match("[/+]xml$") then return "xml" end
+    if base:match("[/+]json$") then return "json" end
     return "other"
 end
 _M.ct_family = ct_family

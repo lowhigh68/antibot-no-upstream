@@ -70,6 +70,7 @@ package.loaded["antibot.core.policy_store"] = {
     end,
 }
 package.loaded["antibot.core.ctx"] = layer("ctx.init", "init", function(ctx)
+    ctx.resource_actual = scenario.resource_actual
     ctx.ip = "203.0.113.10"
     ctx.ua = ngx.var.http_user_agent or ""
     ctx.req = { uri = ngx.var.uri or "/", host = ngx.var.host or "example.test" }
@@ -408,6 +409,24 @@ local function reset(s)
         cookie_antibot_fp = scenario.verified_cookie and "verified-cookie" or nil,
     }
 end
+
+local pending_handoff
+package.loaded["antibot.core.request_handoff"] = {
+    save = function(ctx) pending_handoff = ctx; return true end,
+    take = function() local ctx = pending_handoff; pending_handoff = nil; return ctx end,
+}
+reset({ resource_actual = false, operator = true })
+root.run()
+local original_ctx = ngx.ctx.antibot
+ok(pending_handoff == original_ctx, "static miss saves admitted context")
+ngx.ctx = {} -- named-location redirect resets the module context
+root.log()
+ok(ngx.ctx.antibot == original_ctx, "log restores original admitted context")
+eq(counts.released, 1, "redirect releases surge slot")
+eq(counts.dynamic_released, 1, "redirect releases dynamic slot")
+eq(counts.operator_released, 1, "redirect releases operator slot")
+eq(event_count("logger"), 1, "redirect retains request telemetry")
+ok(pending_handoff == nil, "handoff consumed by root log")
 
 reset()
 root.run()

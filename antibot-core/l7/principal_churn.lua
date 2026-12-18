@@ -127,7 +127,7 @@ local function reject(ctx, c, axis)
     ctx.action_reason = "principal_churn:" .. tostring(axis)
     decision.set(ctx, {
         kind = "security", source = "principal_churn", rule = axis,
-        mode = "enforce", scope = axis == "ja3" and "ip_ja3" or "ip",
+        mode = "enforce", scope = axis == "ip_ja3" and "ip_ja3" or "ip",
         subject = ctx.ip, upstream = false,
     })
     ngx.header["Retry-After"] = tostring(c.retry_after or 30)

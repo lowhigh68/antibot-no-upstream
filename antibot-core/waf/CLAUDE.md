@@ -1,5 +1,18 @@
 # waf/
 
+## Current review clarifications (2026-12-18)
+
+Registry modes are defaults, not effective runtime modes:
+`runtime_config.lua` explicitly promotes upload_php_executable_content to
+`enforce`; the registry's `shadow` default is not itself a contradiction.
+Routes and body_core now agree on JSON/+json and XML/+xml media types.
+Body spill inspection reads temporary files via the worker thread pool.
+The .tmb path is a constrained exception, not an additional exposed rule.
+The current FIM MU_MAX default is 2 (FIM_MU_MAX overrides it).
+Use the body_core V8 encoder/decoder as the five-field wire contract and the FIM modules
+for `waf:fimcfg:` state; historical prose must not override these contracts.
+
+
 Tầng WAF. **Soi CÁI GÌ nằm trong request**, khác với phần còn lại của antibot vốn chấm điểm **AI gửi request**.
 
 Đó không phải cách nói cho hay — nó quyết định vị trí của tầng này trong pipeline, và là lý do tồn tại của mọi thứ dưới đây.

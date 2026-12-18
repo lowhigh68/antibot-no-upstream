@@ -1,5 +1,20 @@
 # detection/
 
+## Current execution contract (2026-12-18)
+
+The orchestrator runs bot, anomaly, behavior, session, WP hardening,
+distributed swarm, cluster, graph, browser (subject to per-layer skips).
+Behavior reads `ctx.pattern` produced by rate_pattern and uses timing * 0.6;
+session is scored separately after its own stage, not folded into behavior.
+The bot-stage ua_flag branch is not supplied by the later anomaly stage; do
+not reorder stages to activate it without recalibrating scoring. UA's direct
+and anomaly contributions are a scoring-policy question, not a naming fix.
+Beacon/canvas/webgl and JA3 probe limitations are not resolved by activating
+new signals here. Distributed-swarm Redis telemetry is intentionally retained
+although its decision weight is zero. Historical signal lists below are not
+proof that a field has a live producer: check init.lua and compute.lua.
+
+
 Signal families that observe HOW request behaves vs HOW request looks (l7 = volume, transport = TLS shape, detection = behavioral/structural). Most expensive layer — skipped for `resource` class.
 
 ## Purpose

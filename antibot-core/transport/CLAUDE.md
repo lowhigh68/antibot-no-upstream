@@ -1,5 +1,14 @@
 # transport/
 
+## Current capture contract (2026-12-18)
+
+JA3 lives in tls/ja3.lua; temporary tlsq entries expire after 5 seconds.
+Probe-mode cipher collection does not imply a complete hashed JA3 or a live
+allowlist-miss signal. H2 classification infers from request headers/UA, not
+wire SETTINGS frames. Consult the nginx http-level hooks rather than assuming
+capture is limited to a default server; no ja3s.run entrypoint is required.
+
+
 TLS + HTTP/2 fingerprint capture. Runs at access phase (NOT during handshake — that's `ssl_*_by_lua_block`).
 
 ## Purpose

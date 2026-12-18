@@ -1,5 +1,18 @@
 # admin/
 
+## Current actor-ban UI (2026-12-18)
+
+`GET /antibot-admin/data` includes active actor_bans independently of ban:*.
+The scan is bounded (2000 rows/100 iterations) and reports truncation/errors.
+`POST /antibot-admin/wl` action `unban_actor` requires canonical host plus
+32-hex actor id and deletes q2/q2hit/q2v/q2ctx only for that host. Existing
+operator role, same-origin, CSRF and audit controls apply. Wildcards are not
+accepted. `actor_bans.lua` owns listing and scoped deletion.
+The router in init.lua is authoritative; historical /api/* routes and weights:*
+examples below do not represent the implemented API. Credentials already come
+from secrets.json; the review claim of a hardcoded password was incorrect.
+
+
 Web UI + JSON API for runtime introspection. Mounted at `/antibot-admin` in hostname.conf only (Basic-auth + IP allowlist).
 
 ## Purpose

@@ -3360,7 +3360,7 @@ cfg.dynamic_guard.query_churn = {
     max_query_bytes = 256, min_queries = 10, min_buckets = 3,
     exempt_richness = 0.5, min_eligible = 20,
     min_exclusive_ratio = 0.70, selective_mode = "enforce",
-    selective_status = 429, selective_retry_after = 3,
+    selective_status = 429, selective_retry_after = 17,
 }
 clock = 3550
 local selective_last
@@ -3391,6 +3391,17 @@ eq(selective_last.dynamic_query_rejected, true,
 eq(selective_last.action_reason, "dynamic_guard:query_churn",
    "selective query reason on dinh")
 eq(exits[#exits], 429, "selective query dung 429, khong ban")
+eq(tonumber(fake_ngx.header["Retry-After"]), 17, "query rejection uses selective retry delay")
+;(function()
+    local aggregate = dgctx("198.51.100.138", "/selective")
+    aggregate.req_class = "navigation"
+    aggregate.ip_is_aggregate = true
+    local _, rejected = dynamic_guard.admit(aggregate)
+    eq(aggregate.dynamic_query_selective_candidate == true, false,
+       "aggregate with populated query state cannot become selective candidate")
+    eq(rejected, false, "aggregate query churn remains observation only")
+    dynamic_guard.after(aggregate)
+end)()
 fake_ngx.shared.antibot_cache = Dict.new()
 
 -- One-bucket high churn is not enough evidence.  This directly pins the
@@ -4244,6 +4255,34 @@ eq(en_last, true, "static_miss_concurrency=enforce tra lai hanh vi cu")
 eq(en_ctx.dynamic_guard_static_miss_bypass, nil,
    "khi enforce thi khong danh dau bypass")
 eq(exits[#exits], 429, "enforce tra 429")
+
+-- An unresolved proxy edge is not one client, but total backend work remains
+-- bounded. Keep one dictionary through the sequence to detect state bleed.
+;(function()
+fake_ngx.shared.antibot_cache = Dict.new()
+cfg.dynamic_guard.static_miss_concurrency = "off"
+cfg.dynamic_guard.tenant_client.limit = 1
+cfg.dynamic_guard.server_client.limit = 1
+cfg.dynamic_guard.tenant_total = {mode = "enforce", limit = 3}
+cfg.dynamic_guard.path_spray = {mode = "enforce", min_hits = 1, min_paths = 1}
+local aggregate_requests = {}
+for i = 1, 3 do
+    local c = missctx("198.51.100.240", nil)
+    c.req_class = "navigation"
+    c.ip_is_aggregate = true
+    local _, rejected = dg_m.admit(c)
+    eq(rejected, false, "aggregate does not consume individual client quota")
+    eq(c.dynamic_tenant_inflight, nil, "aggregate has no tenant-client slot")
+    eq(c.dynamic_server_inflight, nil, "aggregate has no server-client slot")
+    eq(c.dynamic_path_hits, nil, "aggregate does not prime path spray")
+    aggregate_requests[#aggregate_requests + 1] = c
+end
+local over = missctx("198.51.100.240", nil)
+over.req_class = "navigation"; over.ip_is_aggregate = true
+local _, total_rejected = dg_m.admit(over)
+eq(total_rejected, true, "aggregate still obeys total backend ceiling")
+for _, c in ipairs(aggregate_requests) do dg_m.after(c) end
+end)()
 
 cfg.dynamic_guard = old_dynamic_guard
 package.loaded["antibot.l7.principal_churn"] = nil

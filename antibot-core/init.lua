@@ -285,6 +285,9 @@ local function admit_dynamic(ctx)
     local _, operator_exit = operator_concurrency.admit(ctx)
     if operator_exit == true then return true end
     local _, exit = l7_surge.admit(ctx)
+    if exit ~= true and ctx.resource_actual == false then
+        require("antibot.core.request_handoff").save(ctx)
+    end
     return exit == true
 end
 
@@ -390,6 +393,11 @@ end
 
 function _M.log()
     local ctx = ngx.ctx.antibot
+    if not ctx or ctx.resource_actual == false then
+        local ok, handoff = pcall(require, "antibot.core.request_handoff")
+        if ok then ctx = handoff.take() or ctx end
+        if ctx then ngx.ctx.antibot = ctx end
+    end
     if not ctx then return end
 
     -- Shared-dict only: legal directly in log phase (unlike Redis/cosocket).

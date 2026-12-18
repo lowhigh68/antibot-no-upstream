@@ -208,7 +208,7 @@ function _M.run(ctx)
                              (gc.exempt_richness or 0.5)
                          and ctx.session_cookie_known == true
 
-    -- 5a. BAN 24h — CHỈ theo bằng chứng PER-IP (ip_combos), TÁCH RỜI khỏi `over`.
+    -- 5a. SHORT IP BAN — CHỈ theo bằng chứng PER-IP (ip_combos), TÁCH RỜI khỏi `over`.
     --     Một IP tự nó cào >= ban_ip_combos tổ hợp filter nặng trong 1 window =
     --     crawler tập trung bất khả chối (người thật 1-3). Vì không phụ thuộc
     --     `over` (resource-aggregate), user thật lỡ dính 429 lúc botnet cào KHÔNG
@@ -227,14 +227,18 @@ function _M.run(ctx)
         and ip_combos >= (gc.ban_ip_combos or 20)
 
     if gc.mode == "enforce" and ip_bannable then
+        -- Automatic IP bans are short capacity brakes; the reader deliberately
+        -- ignores legacy collective sentences longer than one hour.
+        local ban_ttl = math.max(1, math.min(3600,
+            math.floor(tonumber(gc.ban_ttl) or 300)))
         ctx.action        = "block"
         ctx.action_reason = "expensive_filter_ban"
         decision.set(ctx, {
             kind = "security", source = "expensive_filter",
             rule = "per_ip_combinations", mode = "enforce", scope = "ip",
-            subject = ip, ttl = gc.ban_ttl or 86400, upstream = false,
+            subject = ip, ttl = ban_ttl, upstream = false,
         })
-        write_ip_ban(ctx, ip, host, base, ip_combos, hits, gc.ban_ttl or 86400)
+        write_ip_ban(ctx, ip, host, base, ip_combos, hits, ban_ttl)
         -- ngx.ERR chứ KHÔNG phải ngx.WARN: chạy ở access phase, mà per-domain
         -- conf ghi đè `error_log .../<fqdn>.error.log` không kèm level → mặc
         -- định `error` → WARN bị lọc sạch. Sự kiện nặng nhất của module này mà
@@ -243,7 +247,7 @@ function _M.run(ctx)
             "[xf] BAN host=", host, " base=", base,
             " ip=", ip, " ip_combos=", ip_combos,
             " combos=", combos, " hits=", hits, " card=", card,
-            " ttl=", gc.ban_ttl or 86400,
+            " ttl=", ban_ttl,
             " ua=", (ctx.ua or "-"):sub(1, 40))
         ngx.status = 403
         ngx.header["Content-Type"] = "text/plain"

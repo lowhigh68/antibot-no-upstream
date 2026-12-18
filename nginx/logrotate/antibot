@@ -74,7 +74,7 @@
 # Dat sai chu so huu o day la nginx khong mo lai duoc sau khi xoay.
 #
 # `delaycompress` de nginx kip nha file .1 truoc khi no bi nen.
-/usr/local/openresty/nginx/logs/*.log {
+/usr/local/openresty/nginx/logs/*.log /var/log/nginx/domains/*.log {
     daily
     rotate 14
     missingok

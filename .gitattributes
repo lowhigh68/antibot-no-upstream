@@ -17,3 +17,6 @@
 # Khong co duoi file nen khong roi vao mau nao o tren; logrotate doc CRLF ra loi
 # "unexpected text" rat kho lan. Cung ly do da ghi o dau file.
 nginx/logrotate/*   text eol=lf
+
+# Shared shell/Lua fixture: token comparisons require LF on Windows too.
+antibot-core/waf/scripts/htaccess_fixture.txt text eol=lf
