@@ -476,5 +476,6 @@ sh_suite measure_test "$HERE/measure_test.sh" || rc=1
 # Available only in the source checkout, not in the deployed Lua-only tree.
 if [ -f "${ANTIBOT_SRC}../nginx/deploy_transaction_test.sh" ]; then
     sh_suite deploy_transaction "${ANTIBOT_SRC}../nginx/deploy_transaction_test.sh" || rc=1
+    sh_suite hairpin "${ANTIBOT_SRC}../nginx/hairpin_test.sh" || rc=1
 fi
 exit $rc
