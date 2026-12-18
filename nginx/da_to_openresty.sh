@@ -1086,7 +1086,7 @@ hairpin_tcp_ok() {
 
 hairpin_is_public() {
     case "$1" in
-        0.*|10.*|127.*|169.254.*|192.168.*) return 1 ;;
+        0.*|10.*|127.*|169.254.*|192.168.*|192.0.2.*|198.51.100.*|203.0.113.*|198.1[89].*|22[4-9].*|23[0-9].*|24[0-9].*|25[0-5].*) return 1 ;;
         172.1[6-9].*|172.2[0-9].*|172.3[01].*) return 1 ;;
         100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) return 1 ;;
     esac
@@ -1100,13 +1100,14 @@ hairpin_resolve() {
 
 # Ghi rule vao csfpre.sh; tra 0 CHI KHI dong rule thuc su nam trong file.
 hairpin_persist() {
-    local line=$1 f=/etc/csf/csfpre.sh tmp
+    local line=$1 f=/etc/csf/csfpre.sh tmp legacy
+    legacy=${line/ -p tcp/}; legacy=${legacy/ --dport 80/}
     [ -d /etc/csf ] || { fail "Hairpin: /etc/csf missing; live rule is not persistent"; return 1; }
     [ ! -L "$f" ] || { fail "Hairpin: refusing symlink $f"; return 1; }
     tmp=$(mktemp /etc/csf/.hairpin.XXXXXX) || return 1
     if [ -e "$f" ]; then
-        # Migrate only our exact legacy command; preserve operator-owned rules.
-        if ! awk -v old="$line" '$0 != old {print}' "$f" > "$tmp"; then
+        # Migrate exact historical all-protocol and TCP/80 commands for this pair only.
+        if ! awk -v old="$line" -v legacy="$legacy" '$0 != old && $0 != legacy {print}' "$f" > "$tmp"; then
             rm -f "$tmp"; return 1
         fi
         chmod --reference="$f" "$tmp" && chown --reference="$f" "$tmp" || {
@@ -1130,9 +1131,9 @@ hairpin_skip() {
 }
 
 check_hairpin() {
-    [ -n "$FILTER_DOMAIN" ] && { hairpin_skip; return $?; }
-    command -v iptables >/dev/null 2>&1 || { hairpin_skip; return $?; }
-    command -v timeout  >/dev/null 2>&1 || { hairpin_skip; return $?; }
+    [ -n "$FILTER_DOMAIN" ] && { info "Hairpin: domain-only run; skipped"; return 0; }
+    command -v iptables >/dev/null 2>&1 || { fail "Hairpin: required tool unavailable"; hairpin_skip; return $?; }
+    command -v timeout  >/dev/null 2>&1 || { fail "Hairpin: required tool unavailable"; hairpin_skip; return $?; }
 
     local localip pubip fqdn a1 a2
     # IP public lay tu DNS CONG KHAI cua hostname — KHONG dung api.ipify.org.
@@ -1153,18 +1154,20 @@ check_hairpin() {
     pubip=$a1
 
     # IP public nam tren card mang → khong phai NAT → rule DNAT se sai, dung lai.
-    ip -4 addr show | grep -qwF "$pubip" && { hairpin_skip; return $?; }
+    if ip -4 addr show | awk -v ip="$pubip" '$1 == "inet" {split($2,a,"/"); if(a[1]==ip) found=1} END {exit !found}'; then
+        info "Hairpin: public IP is local; no NAT repair needed"; return 0
+    fi
     hairpin_is_public "$pubip" || { warn "Hairpin: $fqdn tro ve IP khong public ($pubip) — bo qua"; hairpin_skip; return $?; }
 
     # IP noi bo = dia chi nguon kernel THAT dung de di toi IP public, khong phai
     # dia chi dau tien tren card.
     localip=$(ip -4 route get "$pubip" 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)
-    [ -z "$localip" ] && { hairpin_skip; return $?; }
+    [ -z "$localip" ] && { fail "Hairpin: cannot determine local source address"; hairpin_skip; return $?; }
 
     # Rule cu tro sai IP? Chinh la loi da mat nhieu thoi gian truy vet.
     local stale
     stale=$(iptables -t nat -S OUTPUT 2>/dev/null \
-            | grep -- "--to-destination ${localip}" | grep -v -- "-d ${pubip}/" || true)
+            | grep -E -- "--to-destination ${localip//./\\.}([[:space:]]|$)" | grep -v -- "-d ${pubip}/" || true)
     [ -n "$stale" ] && warn "Hairpin: co rule DNAT tro SAI IP (public that = ${pubip}):
 ${stale}"
 
@@ -1179,6 +1182,14 @@ ${stale}"
         warn "      --fix-hairpin ${pubip}   (DNAT TCP/${HAIRPIN_PORT} ${pubip} → ${localip})"
         hairpin_skip; return $?
     fi
+    local broad=false
+    if iptables -t nat -C OUTPUT -d "$pubip" -j DNAT --to-destination "$localip" 2>/dev/null; then
+        broad=true
+        warn "Hairpin: live legacy all-protocol DNAT still exists for $pubip -> $localip; review/remove it explicitly"
+    fi
+    if $reachable && ! $broad && ! iptables -t nat -C OUTPUT -p tcp -d "$pubip" --dport "$HAIRPIN_PORT" -j DNAT --to-destination "$localip" 2>/dev/null; then
+        info "Hairpin: reachable without managed rule; nothing to repair"; return 0
+    fi
     if [ "$HAIRPIN_CONFIRM_IP" != "$pubip" ]; then
         fail "Hairpin: --fix-hairpin can IP xac nhan trung ${pubip} (nhan: '${HAIRPIN_CONFIRM_IP:-}') — khong ap rule"
         hairpin_skip; return $?
@@ -1190,7 +1201,7 @@ ${stale}"
     local spec=(-p tcp -d "$pubip" --dport "$HAIRPIN_PORT" -j DNAT --to-destination "$localip")
     local line="iptables -t nat -A OUTPUT ${spec[*]}"
     local added=false
-    if $reachable && ! iptables -t nat -C OUTPUT "${spec[@]}" 2>/dev/null; then
+    if $reachable && ! $broad && ! iptables -t nat -C OUTPUT "${spec[@]}" 2>/dev/null; then
         info "Hairpin: reachable without this rule; nothing to persist"; return 0
     fi
     if iptables -t nat -C OUTPUT "${spec[@]}" 2>/dev/null; then
