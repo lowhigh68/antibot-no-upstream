@@ -1130,10 +1130,20 @@ hairpin_skip() {
     ! $DO_FIX_HAIRPIN || $DRY_RUN
 }
 
+# Khong lam tiep duoc. Chi kiem tra → warn, tra 0; operator yeu cau sua → fail, tra 1.
+hairpin_problem() {
+    if hairpin_skip; then warn "Hairpin: $*"; return 0; fi
+    fail "Hairpin: $*"; return 1
+}
+
 check_hairpin() {
-    [ -n "$FILTER_DOMAIN" ] && { info "Hairpin: domain-only run; skipped"; return 0; }
-    command -v iptables >/dev/null 2>&1 || { fail "Hairpin: required tool unavailable"; hairpin_skip; return $?; }
-    command -v timeout  >/dev/null 2>&1 || { fail "Hairpin: required tool unavailable"; hairpin_skip; return $?; }
+    # Hook DA luon co --domain va khong bao gio co --fix-hairpin: im lang, tra 0.
+    if [ -n "$FILTER_DOMAIN" ]; then
+        hairpin_skip && return 0
+        fail "Hairpin: --fix-hairpin needs a full run (without --domain)"; return 1
+    fi
+    command -v iptables >/dev/null 2>&1 || { hairpin_problem "required tool 'iptables' unavailable"; return $?; }
+    command -v timeout  >/dev/null 2>&1 || { hairpin_problem "required tool 'timeout' unavailable"; return $?; }
 
     local localip pubip fqdn a1 a2
     # IP public lay tu DNS CONG KHAI cua hostname — KHONG dung api.ipify.org.
@@ -1141,7 +1151,7 @@ check_hairpin() {
     # co the KHAC. Dung nham se tao rule khong bao gio khop, va trieu chung y het
     # nhu chua sua gi. Da xay ra that tren cloud168-123 (.100 vs .123).
     fqdn=$(hostname -f 2>/dev/null)
-    command -v dig >/dev/null 2>&1 || { info "Hairpin: thieu 'dig', bo qua kiem tra"; hairpin_skip; return $?; }
+    command -v dig >/dev/null 2>&1 || { hairpin_problem "required tool 'dig' unavailable"; return $?; }
     a1=$(hairpin_resolve "$fqdn" 8.8.8.8)
     a2=$(hairpin_resolve "$fqdn" 1.1.1.1)
     [ -z "$a1" ] && { warn "Hairpin: khong phan giai duoc $fqdn — bo qua"; hairpin_skip; return $?; }
@@ -1162,7 +1172,7 @@ check_hairpin() {
     # IP noi bo = dia chi nguon kernel THAT dung de di toi IP public, khong phai
     # dia chi dau tien tren card.
     localip=$(ip -4 route get "$pubip" 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)
-    [ -z "$localip" ] && { fail "Hairpin: cannot determine local source address"; hairpin_skip; return $?; }
+    [ -z "$localip" ] && { hairpin_problem "cannot determine local source address"; return $?; }
 
     # Rule cu tro sai IP? Chinh la loi da mat nhieu thoi gian truy vet.
     local stale
@@ -1170,6 +1180,14 @@ check_hairpin() {
             | grep -E -- "--to-destination ${localip//./\\.}([[:space:]]|$)" | grep -v -- "-d ${pubip}/" || true)
     [ -n "$stale" ] && warn "Hairpin: co rule DNAT tro SAI IP (public that = ${pubip}):
 ${stale}"
+
+    # Rule DNAT MOI giao thuc cua ban cu: bao ca o lan chi kiem tra, vi nhanh
+    # "da thong" ben duoi thoat som va may da sua bang ban cu luon "thong".
+    local broad=false
+    if iptables -t nat -C OUTPUT -d "$pubip" -j DNAT --to-destination "$localip" 2>/dev/null; then
+        broad=true
+        warn "Hairpin: live legacy all-protocol DNAT still exists for $pubip -> $localip; review/remove it explicitly"
+    fi
 
     local reachable=false
     hairpin_tcp_ok "$pubip" "$HAIRPIN_PORT" && reachable=true
@@ -1181,11 +1199,6 @@ ${stale}"
         warn "  → Neu ${pubip} DUNG la IP NAT cua may nay, chay lai voi:"
         warn "      --fix-hairpin ${pubip}   (DNAT TCP/${HAIRPIN_PORT} ${pubip} → ${localip})"
         hairpin_skip; return $?
-    fi
-    local broad=false
-    if iptables -t nat -C OUTPUT -d "$pubip" -j DNAT --to-destination "$localip" 2>/dev/null; then
-        broad=true
-        warn "Hairpin: live legacy all-protocol DNAT still exists for $pubip -> $localip; review/remove it explicitly"
     fi
     if $reachable && ! $broad && ! iptables -t nat -C OUTPUT -p tcp -d "$pubip" --dport "$HAIRPIN_PORT" -j DNAT --to-destination "$localip" 2>/dev/null; then
         info "Hairpin: reachable without managed rule; nothing to repair"; return 0
@@ -1224,6 +1237,9 @@ ${stale}"
         hairpin_skip; return $?
     fi
     ok "Hairpin: nghiem thu OK — DNAT TCP/${HAIRPIN_PORT} ${pubip} → ${localip}"
+    # Rule cu dung truoc trong chain va bat goi tin truoc: phep do tren chua thu
+    # rule TCP/80 moi. Sau khi go rule cu phai kiem lai.
+    $broad && warn "Hairpin: acceptance was masked by the legacy all-protocol rule; re-run after removing it"
     hairpin_persist "$line"
 }
 
