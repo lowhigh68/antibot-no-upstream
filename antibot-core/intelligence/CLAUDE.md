@@ -12,6 +12,15 @@ do not use it as a current weight reference. behavior_score is currently weight 
 (shadow), and promotion requires measurement on production logs. Unused fleet
 scoring settings and incomplete JA3 probe-derived signals remain inactive.
 
+behavior_score shadow, hạn và điều kiện (chốt 2026-12-19, đặt TRƯỚC khi đo):
+- Hạn: 7 ngày sau khi efec2cf (cột `bhv=`) lên máy, muộn nhất 2027-01-05.
+- Đo bằng `tools/shadow_measure.py --weight 20` trên log ≥ 3 ngày của mọi máy.
+- Bật lại trọng số 20 chỉ khi CẢ HAI: `rown_positive` có 0 lượt
+  `to_challenge`/`to_block` trên mọi máy, VÀ `rown_zero` có lượt bị đẩy thật.
+- Không đạt khi tới hạn: gỡ cả module `detection/behavior/` (kể cả GETSET
+  `timing:<id>` mỗi request) và mục trọng số; không giữ làm telemetry vì
+  `bhv` chỉ là một khoảng cách thời gian chia 3 nấc.
+
 
 Score aggregation. Reads ctx flags from detection+l7+transport+core, computes `ctx.score`, identifies top contributing signals.
 
