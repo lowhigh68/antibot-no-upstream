@@ -64,6 +64,14 @@ function _M.is_private(ip)
     return false
 end
 
+-- A claimed client address from a header must be globally routable before it
+-- can replace the TCP peer. This is intentionally broader than is_private():
+-- CGNAT and link-local are non-public, but must never grant lan_internal.
+function _M.is_non_public(ip)
+    if not ip or ip == "" then return false end
+    return not ip_cidr.is_public(ip)
+end
+
 -- Dia chi TCP THAT cua ket noi, truoc khi `ngx_http_realip_module` kip ghi de
 -- `remote_addr`.
 --

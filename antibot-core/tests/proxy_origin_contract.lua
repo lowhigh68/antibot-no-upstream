@@ -134,6 +134,20 @@ package.loaded["antibot.core.proxy_origin"] = nil
 package.loaded["antibot.core.ip_scope"] = nil
 local proxy = require "antibot.core.proxy_origin"
 local cidr  = require "antibot.core.ip_cidr"
+local ip_scope = require "antibot.core.ip_scope"
+
+-- Special-use addresses are rejected as claimed client IPs, but never grant
+-- the LAN-internal trust bypass.
+eq(ip_scope.is_non_public("100.64.0.1"), true, "CGNAT is not a public client address")
+eq(ip_scope.is_non_public("100.127.255.254"), true, "CGNAT upper edge is non-public")
+eq(ip_scope.is_non_public("100.63.255.255"), false, "address below CGNAT is public")
+eq(ip_scope.is_non_public("100.128.0.0"), false, "address above CGNAT is public")
+eq(ip_scope.is_non_public("169.254.0.1"), true, "IPv4 link-local is non-public")
+eq(ip_scope.is_non_public("169.254.255.254"), true, "IPv4 link-local upper edge is non-public")
+eq(ip_scope.is_non_public("169.253.255.255"), false, "address below link-local is public")
+eq(ip_scope.is_non_public("169.255.0.0"), false, "address above link-local is public")
+eq(ip_scope.is_private("100.64.0.1"), false, "CGNAT does not grant LAN trust")
+eq(ip_scope.is_private("169.254.0.1"), false, "link-local does not grant LAN trust")
 
 local function origin_header(zone, rule)
     local token, err = proof.issue(zone, rule or "cloudflare", generation)

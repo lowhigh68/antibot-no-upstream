@@ -4,8 +4,9 @@
 
 Admission restores proxy provenance before counters and IP ban checks.
 `site_scope.host` uses canonical server_name, not an arbitrary Host alias.
-`ip_scope.is_private` grants trust, not merely address classification: do not
-add CGNAT 100.64/10 or IPv4 link-local 169.254/16 as automatic LAN exemptions.
+`ip_scope.is_private` is the narrow LAN-trust gate; CGNAT 100.64/10 and
+IPv4 link-local 169.254/16 are deliberately excluded. Header-claimed client IPs
+use `is_non_public` instead, so those ranges are rejected without granting trust.
 IPv6 loopback/ULA/link-local handling exists; see ip_scope and ip_cidr.
 Header values are read for provenance, classification and trust; this is not
 an exclusively header-name pipeline. Redis writers extend beyond goodbot_seed.

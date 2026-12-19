@@ -34,7 +34,7 @@ function _M.init(ctx)
     local tcp_ip = ip_scope.tcp_peer()
     local ip     = ngx.var.remote_addr or ""
 
-    if tcp_ip ~= "" and ip ~= tcp_ip and ip_scope.is_private(ip) then
+    if tcp_ip ~= "" and ip ~= tcp_ip and ip_scope.is_non_public(ip) then
         ngx.log(ngx.WARN,
             "[ctx] tu choi dia chi noi bo do header khai: ", ip,
             " — dung dia chi TCP that: ", tcp_ip,
