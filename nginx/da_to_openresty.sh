@@ -1100,29 +1100,18 @@ hairpin_resolve() {
 
 # Ghi rule vao csfpre.sh; tra 0 CHI KHI dong rule thuc su nam trong file.
 hairpin_persist() {
-    local line=$1 f=/etc/csf/csfpre.sh tmp legacy
+    local line=$1 f=/etc/csf/csfpre.sh legacy guarded
     legacy=${line/ -p tcp/}; legacy=${legacy/ --dport 80/}
+    guarded="${line/ -A OUTPUT / -C OUTPUT } 2>/dev/null || $line # antibot-hairpin"
     [ -d /etc/csf ] || { fail "Hairpin: /etc/csf missing; live rule is not persistent"; return 1; }
-    [ ! -L "$f" ] || { fail "Hairpin: refusing symlink $f"; return 1; }
-    tmp=$(mktemp /etc/csf/.hairpin.XXXXXX) || return 1
-    if [ -e "$f" ]; then
-        # Migrate exact historical all-protocol and TCP/80 commands for this pair only.
-        if ! awk -v old="$line" -v legacy="$legacy" '$0 != old && $0 != legacy {print}' "$f" > "$tmp"; then
-            rm -f "$tmp"; return 1
-        fi
-        chmod --reference="$f" "$tmp" && chown --reference="$f" "$tmp" || {
-            rm -f "$tmp"; return 1;
-        }
-    else
-        printf '#!/bin/bash\n' > "$tmp" || { rm -f "$tmp"; return 1; }
-    fi
-    local guarded="${line/ -A OUTPUT / -C OUTPUT } 2>/dev/null || $line # antibot-hairpin"
-    if ! grep -qxF -- "$guarded" "$tmp"; then
-        printf '%s\n' "$guarded" >> "$tmp" || { rm -f "$tmp"; return 1; }
-    fi
-    chmod +x "$tmp" && bash -n "$tmp" && mv -f "$tmp" "$f" || {
-        rm -f "$tmp"; fail "Hairpin: persistence failed"; return 1;
-    }
+    [ -f "$f" ] || printf '#!/bin/sh\n' > "$f" || { fail "Hairpin: cannot create $f"; return 1; }
+    # Bo luat cu cua dung cap IP nay (khop nguyen dong), them dong moi neu chua co.
+    # awk bu dau xuong dong cuoi file; cat > giu nguyen quyen/chu so huu cua file.
+    { awk -v a="$line" -v b="$legacy" '$0 != a && $0 != b' "$f" > "$f.new" &&
+      { grep -qxF -- "$guarded" "$f.new" || printf '%s\n' "$guarded" >> "$f.new"; } &&
+      cat "$f.new" > "$f" && chmod u+x "$f"; } || {
+        rm -f "$f.new"; fail "Hairpin: persistence failed"; return 1; }
+    rm -f "$f.new"
     ok "Hairpin: persisted idempotent rule"
 }
 
