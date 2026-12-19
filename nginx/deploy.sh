@@ -882,7 +882,7 @@ if [ "${DO_REDIS_AUTH:-0}" != "1" ]; then
         # Tep CO + Redis CO auth: phai chung minh mat khau TRONG tep mo duoc
         # Redis. Neu lan truoc `CONFIG SET` that bai thi tep van con lai va
         # mot phep kiem chi xem "co tep hay khong" se bao OK.
-        if REDISCLI_AUTH=$(cat "$_pw") redis-cli -p 6379 PING 2>/dev/null            | grep -q PONG; then
+        if REDISCLI_AUTH=$(head -1 "$_pw" | tr -d '\r\n') redis-cli -p 6379 PING 2>/dev/null | grep -q PONG; then
             echo "    tep khop requirepass -- ok"
         else
             echo "HUY: mat khau trong $_pw KHONG mo duoc Redis."
@@ -1415,7 +1415,7 @@ else
         # Khong chi kiem "nginx doc duoc tep" -- phai kiem mat khau TRONG tep mo
         # duoc Redis. Review 7 muc 2: neu lan truoc CONFIG SET that bai thi tep van
         # con lai, va lan deploy sau di vao nhanh nay roi bao OK.
-        if REDISCLI_AUTH=$(cat "$_pw") redis-cli -p 6379 PING 2>/dev/null | grep -q PONG; then
+        if REDISCLI_AUTH=$(head -1 "$_pw" | tr -d '\r\n') redis-cli -p 6379 PING 2>/dev/null | grep -q PONG; then
             echo "    redis auth: tep khop requirepass -- ok"
         else
             echo "    *** SU CO: mat khau trong $_pw KHONG mo duoc Redis ***"
@@ -1494,7 +1494,7 @@ else
         # Tu day moi duong thoat LOI deu phai rollback.
         _rollback() {
             echo "    ROLLBACK: tat requirepass de WAF khong fail-open"
-            if REDISCLI_AUTH=$(cat "$_pw") redis-cli -p 6379 CONFIG SET requirepass "" >/dev/null 2>&1; then
+            if REDISCLI_AUTH=$(head -1 "$_pw" | tr -d '\r\n') redis-cli -p 6379 CONFIG SET requirepass "" >/dev/null 2>&1; then
                 echo "    rollback: xong (requirepass TAT, redis.conf chua bi ghi)"
             else
                 echo "    *** ROLLBACK THAT BAI -- Redis doi mat khau ma worker chua nap ***"
@@ -1539,7 +1539,7 @@ else
         #
         # `res_ip:127.0.0.1` la khoa curl ben duoi se cham (request tu loopback).
         # `GET` mot khoa la O(1), khong quet gi.
-        _rget() { REDISCLI_AUTH=$(cat "$_pw") redis-cli -p 6379 --no-auth-warning GET "$1" 2>/dev/null; }
+        _rget() { REDISCLI_AUTH=$(head -1 "$_pw" | tr -d '\r\n') redis-cli -p 6379 --no-auth-warning GET "$1" 2>/dev/null; }
         _ck="res_ip:127.0.0.1"
         _v0=$(_rget "$_ck")
         _host=$(ls -1 /home/*/domains 2>/dev/null | grep -m1 '[.]')
@@ -1560,7 +1560,7 @@ else
         else
             # Khoa khong ton tai. Truoc khi ket luan fail-open, loai bo kha nang
             # "curl khong den duoc worker": mot phep thu DUNG SOM, khong quet.
-            _rpw=$(cat "$_pw")
+            _rpw=$(head -1 "$_pw" | tr -d '\r\n')
             _any=$(REDISCLI_AUTH="$_rpw" redis-cli -p 6379 --no-auth-warning \
                    --scan --pattern 'res_ip:*' --count 10000 2>/dev/null \
                    | head -1)
@@ -1574,7 +1574,7 @@ else
             fi
         fi
         # CHI den day moi persist.
-        if REDISCLI_AUTH=$(cat "$_pw") redis-cli -p 6379 CONFIG REWRITE >/dev/null 2>&1; then
+        if REDISCLI_AUTH=$(head -1 "$_pw" | tr -d '\r\n') redis-cli -p 6379 CONFIG REWRITE >/dev/null 2>&1; then
             echo "    CONFIG REWRITE: da ghi vao redis.conf (song qua restart)"
         else
             echo "    *** CONFIG REWRITE that bai -- restart Redis se MAT mat khau ***"
