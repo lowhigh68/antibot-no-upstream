@@ -827,7 +827,8 @@ fi
 # bo qua cong nay vi chinh no se dat `requirepass` o buoc [9].
 if [ "${DO_REDIS_AUTH:-0}" != "1" ]; then
     echo "[4g] Redis auth: cong truoc reload..."
-    _g_ping=$(redis-cli -p 6379 PING 2>&1 | head -1)
+    # Caller may export REDISCLI_AUTH; this probe must genuinely be unauthenticated.
+    _g_ping=$(env -u REDISCLI_AUTH redis-cli -p 6379 PING 2>&1 | head -1)
     case "$_g_ping" in
         *NOAUTH*|*"Authentication required"*) _g_auth=1 ;;
         PONG)                                 _g_auth=0 ;;
@@ -1390,7 +1391,8 @@ else
     #   tep CO    + Redis CO auth    -> phai chung minh mat khau trong tep MO DUOC
     #
     # Ban truoc chi phan biet "co tep hay khong", nen trang thai LECH bi bao OK.
-    _rping=$(redis-cli -p 6379 PING 2>&1 | head -1)
+    # Keep the post-reload state probe independent of a caller's Redis auth env.
+    _rping=$(env -u REDISCLI_AUTH redis-cli -p 6379 PING 2>&1 | head -1)
     case "$_rping" in
         *NOAUTH*|*"Authentication required"*) _rauth=1 ;;
         PONG)                                 _rauth=0 ;;
