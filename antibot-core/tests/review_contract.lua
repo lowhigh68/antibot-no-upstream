@@ -112,6 +112,14 @@ do
     check(handoff.take() == nil, "handoff consumes context once")
     request=8193
     check(handoff.save({id=8193}), "released handoff slot is reusable")
+    request=8194
+    check(handoff.save({}) == false, "full table with live entries still refuses")
+    clock=8193+3601; request=8194
+    check(handoff.save({id=8194}), "full table reclaims entries older than STALE")
+    request=2
+    check(handoff.take() == nil, "reclaimed stale entry is gone")
+    request=8194
+    check(handoff.take().id == 8194, "new entry survives reclaim")
     ngx=original_ngx
 end
 io.write(string.format("review_contract: %d qua, %d hong\n", pass, fail))

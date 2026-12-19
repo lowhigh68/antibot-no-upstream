@@ -9,6 +9,12 @@ STEPS_COMMON[0] contract. WAF trust exits use the full signal gate, not only
 waf_wp_path. Layer CLAUDE files now record reviewed contracts ahead of older
 historical descriptions; use code/config as authority for thresholds.
 
+Actor quarantine (`l7/ban/ban_store`) is read at root, not only in L7: inside the
+verified-cookie fast path, and otherwise right AFTER the whitelist exit and
+before lane dispatch (so resource is covered). Operator whitelist is never
+overridden; a whitelisted client that also holds a verified cookie still takes
+the verified lane and is checked there (known limit, pinned in pipeline_contract).
+
 Static-miss named redirects preserve accounting through core/request_handoff.
 Deployment snapshots the managed Lua tree and nginx.conf before rsync and
 restores both on pre-reload failure (checksum comparison). This is disk

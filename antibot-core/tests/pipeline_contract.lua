@@ -1011,10 +1011,32 @@ for _, case in ipairs({{verified_cookie=true}, {class="resource", group="resourc
     eq(event_count("actor.ban"), 1, "actor lookup precedes fast paths")
     eq(counts.admitted, 0, "actor rejection never reaches backend")
 end
+-- Whitelist la quyet dinh tuong minh cua operator: an actor khong lat no.
+reset({whitelist=true, exit_at="actor.ban"}); root.run()
+eq(event_count("actor.ban"), 0, "whitelist precedes actor lookup")
+eq(ngx.ctx.antibot.action_reason, "ip_whitelist", "whitelist van allow khi actor co an")
+eq(counts.admitted, 1, "whitelisted actor van nhan slot backend")
+before("access", "surge.admit", "whitelist admit sau access verdict")
+-- Lane verified thoat TRUOC whitelist nen van tra an (gioi han da biet).
+reset({whitelist=true, verified_cookie=true, exit_at="actor.ban"}); root.run()
+eq(event_count("actor.ban"), 1, "verified lane tra an truoc whitelist")
+eq(event_count("access"), 0, "verified lane khong cham access layer")
+-- Khong whitelist: an actor dung pipeline truoc detection/l7.
+reset({exit_at="actor.ban"}); root.run()
+before("access", "actor.ban", "actor lookup sau access verdict")
+eq(event_count("detection"), 0, "actor rejection dung truoc detection")
+eq(counts.admitted, 0, "actor rejection khong nhan slot")
 reset({resource_actual=false})
 package.loaded["antibot.core.request_handoff"].save = function() return false end
+local ledger = package.loaded["antibot.core.decision"]
+local plain_set, handoff_spec = ledger.set, nil
+ledger.set = function(_, spec) handoff_spec = spec; return true end
 root.run()
+ledger.set = plain_set
 eq(counts.exit_code, 503, "handoff saturation cannot lose admitted context upstream")
+eq(handoff_spec and handoff_spec.rule, "handoff_capacity", "handoff 503 ghi so quyet dinh")
+eq(handoff_spec and handoff_spec.kind, "capacity", "handoff 503 la quyet dinh capacity")
+eq(handoff_spec and handoff_spec.upstream, false, "handoff 503 khong toi backend")
 root.log()
 eq(counts.released, 1, "handoff failure releases acquired slots in log")
 io.write(string.format("pipeline_contract: %d qua, %d hong\n", pass, fail))

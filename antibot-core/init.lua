@@ -290,6 +290,11 @@ local function admit_dynamic(ctx)
         if not require("antibot.core.request_handoff").save(ctx) then
             ctx.action = "throttled"
             ctx.action_reason = "handoff_capacity"
+            decision_ledger.set(ctx, {
+                kind = "capacity", source = "request_handoff",
+                rule = ctx.action_reason, mode = "enforce",
+                scope = "worker", upstream = false,
+            })
             ngx.header["Retry-After"] = "3"
             ngx.exit(503)
             return true
@@ -330,10 +335,12 @@ function _M.run()
     -- Hàm gom lại cũng để lần sau nâng một tín hiệu WAF lên khỏi trọng số 0 thì
     -- chỉ phải sửa MỘT chỗ, chứ không phải nhớ ra hai cửa thoát nằm cách nhau
     -- 15 dòng. `f9124a3` đã quên đúng chuyện đó với `waf_arg`.
-    local _, actor_exit = actor_ban_check.run(ctx)
-    if actor_exit then return end
     local verified = check_verified_cookie(ctx)
     if verified and not waf_signal(ctx) then
+        -- Cookie verified khong xoa an actor. Lane nay thoat truoc whitelist
+        -- nen phai tra an o day; moi lane con lai tra sau whitelist (duoi).
+        local _, actor_exit = actor_ban_check.run(ctx)
+        if actor_exit then return end
         -- Verification khong phai quyen enumerate vo han mot faceted endpoint.
         -- Guard tu tra ngay, khong cham Redis, neu URL khong co multi-value
         -- signature; do do van giu duoc fast-path cho traffic thong thuong.
@@ -374,6 +381,10 @@ function _M.run()
         admit_dynamic(ctx)
         return
     end
+    -- An actor xet SAU whitelist (quyet dinh tuong minh cua operator khong bi
+    -- lat) va TRUOC moi lane, ke ca resource von khong chay L7.
+    local _, actor_exit = actor_ban_check.run(ctx)
+    if actor_exit then return end
     if ctx.verified and not waf_signal(ctx) then
         admit_dynamic(ctx)
         return
