@@ -1713,11 +1713,6 @@ _M.fleet_detection = {
         evaluator_period = 30,    -- timer interval (analyzer dedups internally)
     },
 
-    scoring = {
-        weight_suspect = 25,
-        weight_confirm = 50,
-    },
-
     enforce = {
         -- Semantics: consecutive closed 5-min buckets that stay "confirm".
         -- 1 = fire dynamic block on FIRST confirmed bucket (lowest latency,

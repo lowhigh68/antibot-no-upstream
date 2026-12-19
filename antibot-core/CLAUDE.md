@@ -18,27 +18,15 @@ Pipeline root. `init.lua` is the single entry point invoked from per-domain ngin
 
 ## Pipeline at a glance (`init.lua`)
 
-```
-access_by_lua_block { antibot.run() }
-  ↓
-0. waf.run_pre(ctx) → exposed.check → wp_paths.check
-     block  → ngx.exit(403) NGAY (trước mọi cửa tin cậy)
-     signal → ctx.waf_wp_path, và cửa `verified` bên dưới KHÔNG nuốt nó
-  ↓
-1. cookie fast-path: if verified:<cookie>=1 → set ctx.verified, RETURN
-2. classifier.run(ctx) → ctx.req_class + score_multiplier + rate_weight + skip_layers
-3. STEPS_COMMON (always):
-     ctx.init → ip_ban_check → device_classifier → access (whitelist) → transport
-4. if ctx.verified or ctx.whitelisted → RETURN (no l7 counter, no detection)
-5. dispatch by class:
-     resource     → STEPS_RESOURCE       = bot.lite_verify → intelligence → enforcement
-     interaction  → STEPS_INTERACTION    = fingerprint → l7 → detection → intelligence → enforcement
-     others       → STEPS_FULL_DETECTION = same as interaction
-6. enforcement.engine sets ctx.action; challenge.serve or ban_store_write may fire
-log_by_lua_block { antibot.log() }
-  ↓
-async/risk_update + intel_reporter, canonical decision logger + WAF logger
-```
+The root orchestrator performs WAF prechecks, actor quarantine lookup, cookie
+fast-path and request classification before dispatching to class-specific steps.
+Common admission restores proxy provenance and performs local IP-ban checks.
+Verified/whitelisted and resource paths have distinct skips; consult `init.lua`
+`STEPS_*` tables for the live order rather than relying on this summary.
+Scored lanes run detection → intelligence → enforcement. Enforcement returns
+terminal 403 for blocks and runs the challenge flow for challenges. Durable
+quarantine uses signed host-bound actor keys (`q2:*`); it does not write the
+historical `ban:<id>` identity store. `log_by_lua` runs asynchronous/logging work.
 
 ## Cross-cutting rules
 
@@ -64,7 +52,7 @@ async/risk_update + intel_reporter, canonical decision logger + WAF logger
 | `ctx.fp_full` | composite | Per-handshake |
 | Cookie `antibot_fp` | matches `ctx.identity` after first verify | Browser session |
 
-`l7/ban/ban_store.lua` (read) and `enforcement/ban/ban_store_write.lua` (write) MUST use SAME id source order. Mismatch → ban exists in Redis but never matched → bot loops.
+Durable quarantine uses signed host-bound actor q2 keys; do not reintroduce legacy `ban:<id>` identity-store assumptions. Request-level terminal decisions must be recorded through `core/decision.lua`.
 
 ## Bot verification (detection/bot)
 4 paths — see [`memory/project_bot_verification.md`](../memory/project_bot_verification.md):

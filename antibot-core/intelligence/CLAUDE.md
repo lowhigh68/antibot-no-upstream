@@ -2,11 +2,15 @@
 
 ## Current scoring contract (2026-12-18)
 
-IP reputation reads rep:<ip>, distinct from the learned ip_risk namespace.
-correlation_score/corr_score is not a live scoring input. The authoritative
-weight names and signal mappings are DEFAULT_WEIGHTS/get_signal in
-scoring/compute.lua, not historical tables below. This review does not activate
-unused fleet scoring settings or incomplete JA3 probe-derived signals.
+The threat stage reads rep:<ip> for IP reputation, separate from the learned
+ip_risk:<ip> namespace. Its live modules are IP reputation, ASN reputation, and
+JA3 allowlisting; correlation_score/corr_score are not live scoring inputs.
+
+The authoritative signal names, weights, and mappings are DEFAULT_WEIGHTS and
+get_signal() in scoring/compute.lua. The table below is historical context only;
+do not use it as a current weight reference. behavior_score is currently weight 0
+(shadow), and promotion requires measurement on production logs. Unused fleet
+scoring settings and incomplete JA3 probe-derived signals remain inactive.
 
 
 Score aggregation. Reads ctx flags from detection+l7+transport+core, computes `ctx.score`, identifies top contributing signals.
@@ -23,19 +27,19 @@ Convert dozens of individual signals (each [0,1]) into a single weighted score [
 | ~~`scoring/signal_merge.lua`~~ | **ĐÃ XOÁ 2026-09-06** — ghi `ctx.signals`, không nơi nào đọc |
 | ~~`scoring/context_vector.lua`~~ | **ĐÃ XOÁ 2026-09-06** — ghi `ctx.context_multipliers` + `ctx.is_api_request`, không nơi nào đọc |
 | ~~`threat/ja3_db.lua`~~ | **ĐÃ XOÁ 2026-09-06** — đọc `rep:ja3:` (không ai ghi) → `ctx.ja3_rep` (không có trong `DEFAULT_WEIGHTS`) |
-| `threat/*.lua` | Specialized threat assessments (compound rules, attack-chain detection) — emit `ctx.corr_score`, `ctx.corr_rules`, `ctx.mismatch` |
+| `threat/*.lua` | Live threat modules are listed in `threat/init.lua`; do not assume historical correlation-score modules are active. |
 
 ## DEFAULT_WEIGHTS (compute.lua excerpt)
 | Signal | Weight | Source |
 |---|---|---|
-| `ip_rep` | 45 | Redis `ip_risk:<ip>` |
+| `ip_rep` | 45 | Redis `rep:<ip>` (see `threat/ip_reputation.lua`) |
 | `bot_score` | varies | detection/bot |
 | `header_flag` | varies | detection/anomaly/header_anomaly |
 | `ua_flag` | varies | detection/anomaly/ua_anomaly |
 | `proto_flag` | varies | detection/anomaly/protocol_anomaly |
 | `cluster_score` | varies | detection/cluster |
-| `graph_score` | varies | detection/graph |
-| `behavior_score` | varies | detection/behavior |
+| `graph_flag` | 20 | detection/graph |
+| `behavior_score` | 0 | detection/behavior; shadow only |
 | `session_flag` | varies | detection/session |
 | `h2_bot_confidence` | varies | transport/http2 |
 | `mismatch` | varies | threat correlation |
@@ -44,7 +48,7 @@ Convert dozens of individual signals (each [0,1]) into a single weighted score [
 | `ip_surge` | 25 | l7/rate/adaptive_limit (boolean → 1.0/0.0) |
 
 ## ctx fields written
-`score`, `top_signals` (array of `{signal, contribution_pct, value, weight}`), `corr_score`, `corr_rules`, `mismatch`
+`score`, `top_signals` (array of `{signal, contribution_pct, value, weight}`); correlation fields below are historical and not produced by the current threat initializer
 
 ## ctx fields read
 ALL signal fields from upstream layers. Plus `req_class` for class-based dampening.

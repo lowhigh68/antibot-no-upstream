@@ -7,8 +7,7 @@ distributed swarm, cluster, graph, browser (subject to per-layer skips).
 Behavior reads `ctx.pattern` produced by rate_pattern and uses timing * 0.6;
 behavior_score has weight 0 (shadow), logged as bhv; measure against rown>0 before promotion.
 Session is scored separately after its own stage, not folded into behavior.
-The bot-stage ua_flag branch is not supplied by the later anomaly stage; do
-not reorder stages to activate it without recalibrating scoring. UA's direct
+The dead bot-stage ua_flag branch was removed; anomaly owns this signal. UA's direct
 and anomaly contributions are a scoring-policy question, not a naming fix.
 Beacon/canvas/webgl and JA3 probe limitations are not resolved by activating
 new signals here. Distributed-swarm Redis telemetry is intentionally retained
@@ -28,10 +27,10 @@ Compute behavioral/structural anomaly scores into ctx flags consumed by `intelli
 | `bot/` | Good-bot identification (4-path verify), UA bot pattern check | `bot_score`, `bot_ua`, `good_bot_verified`, `good_bot_claimed`, `good_bot_asns`, `good_bot_ptr_only` |
 | `anomaly/` | UA structure, header consistency, protocol oddity | `header_flag`, `ua_flag`, `proto_flag`, `anomaly_score`, `ua_identity_uncertain` |
 | `browser/` | Beacon JS injection (2-phase), beacon handler endpoint | `inject_candidate`, `browser_needed` |
-| `behavior/` | Click/scroll/timing patterns from beacon data | `behavior_score` |
+| `behavior/` | Server-side request timing; shadow weight 0 | `behavior_score` |
 | `session/` | Session path, repeat ratio, resource_starved (Attack 4) | `sess_len`, `session_flag`, `nav_count`, `res_count`, `resource_starved` |
-| `cluster/` | UA/IP/URI/TLS clustering across identities | `ua_cluster`, `ip_cluster`, `uri_cluster`, `tls_cluster`, `cluster_score` |
-| `graph/` | Graph correlation between identities | `graph_flag`, `graph_score`, `subnet_diversity` |
+| `cluster/` | UA/IP/URI/TLS clustering across identities | `ua_cluster`, `ip_cluster`, `uri_cluster`, `cluster_score` |
+| `graph/` | Graph correlation between identities | `graph_flag`, `subnet_diversity` |
 
 ## Top-level files
 
@@ -59,24 +58,18 @@ See per-subdir column above.
 `ip`, `ua`, `req.{uri,method,host,referer,accept,accept_lang,accept_enc,sec_fetch_*}`, `device_type`, `device_is_mobile`, `device_sec_fetch_expected`, `device_ch_ua_mobile_expected`, `req_class`, `sess_len`, `fp_light`, `asn`, `tls13`, `ja3`
 
 ## Flow
-```
-COMMON  → ip_ban_check + access (whitelist) + transport (fp)
-            ↓
-class dispatch
-            ↓
-detection.run(ctx)
-   ├─ bot.run         → may set good_bot_verified=true → engine bypass scoring
-   ├─ anomaly.run     → header_flag, ua_flag, proto_flag
-   ├─ session.run     → load + analyze + store; sets sess_len, session_flag, resource_starved
-   ├─ behavior.run    → behavior_score (beacon-driven)
-   ├─ browser.trigger → ctx.inject_candidate (decided by Accept header)
-   ├─ cluster.run     → cluster_score
-   ├─ graph.run       → graph_flag, graph_score
-   └─ distributed_swarm.run → ctx.swarm_attack (NOT ctx.swarm — see top-level files note)
-```
 
-For `resource` class: `STEPS_RESOURCE` skips this entire layer except `bot/lite_verify.lua` (called directly from init.lua).
+`detection.run`: bot -> anomaly -> behavior -> session -> wp_hardening ->
+distributed_swarm -> cluster -> graph -> browser. Per-layer skip rules apply;
+WP hardening can terminate the request before later observers.
+Normal resource traffic uses the lite lane; crawler claims needing full
+verification enter full detection. Actor quarantine lookup precedes both
+verified and resource fast paths in the root orchestrator.
 
+The obsolete fleet `scoring.weight_suspect/weight_confirm` knobs were removed:
+they had no consumer. The active fleet enforcement configuration is unchanged.
+The legacy `ban_deferred_gb`/`botverdict:fake:` writer was removed because actor
+quarantine no longer produces that flag or consumes those verdicts.
 ## Related
 - Upstream: `core/ctx`, `core/fingerprint/*`, `transport/*`
 - Downstream: `intelligence/scoring/compute.lua` reads ALL output flags as signals; `enforcement/decision/engine.lua` short-circuits on `good_bot_verified`

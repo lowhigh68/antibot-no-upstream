@@ -13,16 +13,16 @@ examples below do not represent the implemented API. Credentials already come
 from secrets.json; the review claim of a hardcoded password was incorrect.
 
 
-Web UI + JSON API for runtime introspection. Mounted at `/antibot-admin` in hostname.conf only (Basic-auth + IP allowlist).
+Operator UI and explicit router endpoints under `/antibot-admin`; the live route table is `admin/init.lua` `_M.router()`. Do not infer routes from older API examples.
 
 ## Purpose
-Operator visibility: ban list, ip_risk top, signal weights, recent decisions, manual override (unban, set goodbot, change weight).
+Operator visibility and guarded controls as implemented by the router. `/data` includes bounded actor-ban results and may report capped/error status; actor unban is scoped to a canonical host and actor ID.
 
 ## Files
 
 | File | Role |
 |---|---|
-| `init.lua` | Single-file router. HTML/JS embedded as Lua long-string (`[[ ... ]]`). Routes: `/` (dashboard), `/api/stats`, `/api/bans`, `/api/unban`, `/api/goodbot`, `/api/weights`, `/api/recent` |
+| `init.lua` | Single-file router and embedded UI. Current routes: `/antibot-admin` and `/index`, `/data`, `/proxy` (GET/POST), `/wl` (POST), `/fim`, `/fimwaf`, `/l7`, `/waf`. See `_M.router()` for method and authorization checks. |
 
 ## Authentication and mutation boundary
 
@@ -45,7 +45,7 @@ location ^~ /antibot-admin {
 None (admin endpoint, separate from request pipeline)
 
 ## Redis keys read/written
-Reads: `ban:*`, `ip_risk:*`, `viol:*`, `goodbot:*`, `weights:*`, `verified:*`, recent decisions
+Reads the Redis keys requested by the current router modules, including bounded actor-ban q2 scans; consult the handler implementation for exact namespaces
 Writes: same (manual override)
 
 ## Flow

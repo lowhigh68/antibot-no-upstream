@@ -1,12 +1,12 @@
 # async/
 
-## Current maintenance contract (2026-12-18)
+## Current maintenance contract (2026-12-19)
 
-memory_guard scans orphan sess:<fp> lists (not stats, nor sess:ck HLLs).
-risk_update uses a local IP_RISK_TTL=3600 for ip_risk, while identity risk uses
-cfg.ttl.risk. Logging levels differ by module: memory_guard scan failure uses
-WARN; security/error diagnostics must be checked against nginx log filtering.
-
+memory_guard incrementally removes orphan `sess:<fp>` lists; it does not clean
+statistics or `sess:ck` HLLs. `risk_update.lua` uses local `IP_RISK_TTL=3600`
+for `ip_risk`; identity risk uses `cfg.ttl.risk`. Timer setup failures are ERR;
+scan failures are WARN and ordinary cycle summaries are INFO. Check nginx log
+levels before treating WARN as visible in every virtual host.
 
 - 2026-12-13: RWB logs effective `rwbmode`, selected `rwbcanary`, selection
   reason `rwbsel`, and `rwbreject` for actual resource-work rejections. A
@@ -23,11 +23,11 @@ Persist learning state, write logs, manage memory pressure — all OFF the reque
 
 | File | Role | Trigger |
 |---|---|---|
-| `risk_update.lua` | Update `ip_risk:<ip>` based on `ctx.action` outcome (block/challenge → increment, allow → decay). Skip for `req_class=resource` to avoid per-asset noise | `log_by_lua` |
+| `risk_update.lua` | Update IP and identity risk asynchronously; IP TTL is the local `IP_RISK_TTL=3600`, identity TTL comes from config | `log_by_lua` |
 | `intel_reporter.lua` | Publish confirmed block evidence to the intelligence store | deferred from `log_by_lua` |
 | `logger.lua` | Format ctx, queue a bounded per-worker batch, append `/var/log/antibot/antibot.log`, and defer Redis statistics | `log_by_lua` + timers |
 | `waf_logger.lua` | Write WAF request/body telemetry independently of the bot log | `log_by_lua` |
-| `memory_guard.lua` | Incrementally scan and expire stale Redis statistics without a full keyspace walk in one timer callback | timer loop |
+| `memory_guard.lua` | Incrementally scan session-list keys and delete lists whose active marker is absent | timer loop |
 
 ## ctx fields read
 `action`, `action_reason`, `score`, `effective_score`, `ip`, `identity`, `req_class`, `top_signals`, `mismatch`, `kill_reason` plus all signal flags
@@ -36,7 +36,7 @@ Persist learning state, write logs, manage memory pressure — all OFF the reque
 None (read-only consumer of ctx state)
 
 ## Redis keys written
-- `ip_risk:<ip>` (risk_update — TTL via cfg.ttl)
+- `ip_risk:<ip>` (risk_update — local TTL 3600)
 - statistics and intelligence keys documented by their owning modules
 
 ## Flow
@@ -66,7 +66,7 @@ log_by_lua_block { antibot.log() }
 - The logger queue is bounded. A worker reload can lose the small unflushed
   tail; this is an accepted availability/performance trade-off, not a decision
   path dependency.
-- Use `ngx.WARN` (not INFO) so logs appear in default OpenResty error log when antibot.log path missing
+- Match log severity to the virtual-host error-log threshold; WARN may be filtered where the host uses the default `error` level
 - Cosocket (Redis) is DISABLED in `init_worker_by_lua` — defer Redis work via `ngx.timer.at(0, fn)`. See `core/goodbot_seed.lua` invocation pattern in init.lua
 - New async task → register in `init.lua:_M.log()`, gate by class to avoid resource noise
 

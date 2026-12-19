@@ -14,8 +14,6 @@ local CLOUD_PTR_SUFFIXES = cloud_sx.CLOUD_PTR_SUFFIXES
 -- TTL ngắn có chủ đích: khoá ban seal ở l7 nên module này không chạy nữa →
 -- phán quyết không được làm mới → sau 30 phút tự hết hạn và bot được xác minh
 -- lại. Bot dựng đúng PTR/A tự thoát, không cần thao tác tay.
-local FAKE_VERDICT_PREFIX = "botverdict:fake:"
-local FAKE_VERDICT_TTL    = 1800
 
 -- Dấu "IP này là crawler đã chứng minh danh tính" — đọc bởi
 -- detection/fleet/check_block.lua và fleet/aggregator.lua. GIỮ ĐỒNG BỘ tiền tố
@@ -496,26 +494,6 @@ function _M.run(ctx)
         if a then
             pool.safe_set(CRAWLER24_PREFIX .. a .. "." .. b .. "." .. c .. ".0/24",
                           "1", CRAWLER24_TTL)
-        end
-    end
-
-    -- Ghi phán quyết xác minh cho tầng ban, CHỈ khi ban_store vừa defer một
-    -- lệnh cấm đang tồn tại (ctx.ban_deferred_gb). Không có bước này thì
-    -- `ban:<id>` của bot giả danh chưa từng được thi hành — xem chú thích dài
-    -- ở l7/ban/ban_store.lua nhánh defer.
-    -- Verified hoặc S2.5 attest ⇒ KHÔNG ghi, để lượt sau vẫn được defer.
-    if ctx.ban_deferred_gb
-       and ctx.good_bot_verified ~= true
-       and ctx.bot_identity_tier ~= "S2.5"
-       and ctx.automation_tier == "contradicted" then
-        local id = ctx.identity or ctx.fp_light
-        if id and id ~= "" then
-            pool.safe_set(FAKE_VERDICT_PREFIX .. id, "1", FAKE_VERDICT_TTL)
-            ngx.log(ngx.ERR,
-                "[bot] verify FAILED with ban present → seal id=", id:sub(1, 8),
-                " bot=", ctx.good_bot_name or "?",
-                " ip=", ctx.ip or "?",
-                " ttl=", FAKE_VERDICT_TTL, "s")
         end
     end
 

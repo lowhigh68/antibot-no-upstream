@@ -12,7 +12,7 @@ settings. Without a valid actor, a request verdict still applies, but durable
 persistence must not fall back to punishing a shared IP/UA identity.
 
 
-Decision + action. Last layer in pipeline. Maps `ctx.score` → action (allow/monitor/challenge/block), serves PoW challenge, writes ban entries.
+Decision + action. Applies a per-request verdict and optionally persists a host-scoped actor quarantine. Current persistence is q2 actor storage; older ban:<id> descriptions below are historical.
 
 ## Purpose
 Translate aggregated score into HTTP action. Apply class-based multipliers, kill-switches, IP-risk threshold lowering, trust caps. Short-circuit on whitelist + good_bot_verified.
@@ -21,11 +21,11 @@ Translate aggregated score into HTTP action. Apply class-based multipliers, kill
 
 | File | Role |
 |---|---|
-| `init.lua` | Orchestrator: `engine.run(ctx)` → if action=challenge: `challenge.serve(ctx)`. If action=block + new violation: `ban.ban_store_write.write(ctx)` |
+| `init.lua` | Runs engine and explanation; block responds 403 and calls `ban.run(ctx)`, challenge uses `challenge.run(ctx)`. |
 | `decision/engine.lua` | Core: short-circuit (`whitelisted`, `good_bot_verified`), apply `score_multiplier × trust_multiplier + fp_penalty + resource_boost capped at 40`, kill-switches for resource (raw≥95→eff≥85 block, raw≥80→eff≥60 challenge), IP-risk threshold lowering (`ip_risk≥0.4` → challenge cap 40), trust cap (trusted→action_cap=monitor). Sets `ctx.action`, `ctx.action_reason`, `ctx.effective_score`, `ctx.kill_reason`. Sets debug `X-Bot-*` response headers when `$antibot_debug=1` |
 | `challenge/init.lua` | `challenge.run(ctx)` — phát nonce + token, dựng trang PoW, trả **200** (KHÔNG phải 403) kèm `Cache-Control: no-store`. Trang là một máy trạng thái có điểm dừng trên mọi nhánh: SHA-256 thuần JS tự kiểm bằng vector chuẩn, băm đồng bộ theo lát 30ms, gửi bằng XHR có `timeout`, đồng hồ canh 45s, trần tải lại 2 lần, `<noscript>`. Đặt `ctx.inject_candidate=false` để beacon không chèn vào chính nó |
 | `challenge/verify_token.lua` | `/antibot/verify` endpoint handler — verify PoW solution, on success set Redis `verified:<cookie>=1` (TTL ≈ session lifetime) |
-| `ban/ban_store_write.lua` | Write `ban:<id>` to Redis when action=block AND not already banned. Order MUST match `l7/ban/ban_store.lua` read (identity OR fp_light) |
+| `ban/` | Persists signed, canonical-host-bound actor quarantine under q2 keys when actor evidence is valid; request block does not depend on persistence succeeding. |
 | `explain.lua` | Build human-readable reason string from `ctx.top_signals` + `ctx.kill_reason` + `ctx.trust_reason` (used by antibot.log + admin) |
 
 ## Constants in engine.lua
@@ -80,7 +80,7 @@ enforcement.run(ctx)
    if challenge:
       challenge.run   → respond 200 + HTML challenge page (no-store)
    if block + new viol:
-      ban_store_write → Redis ban:<id> with TTL from cfg.ttl.ban_steps[viol]
+      ban.run → signed host-bound actor quarantine (q2 keys), with escalating TTLs
             ↓
 log_by_lua → async/logger writes /var/log/antibot/antibot.log
 ```
@@ -91,11 +91,11 @@ log_by_lua → async/logger writes /var/log/antibot/antibot.log
 - PoW verify cycle: challenge.run → browser solves → POST `/antibot/verify` (XHR) → verify_token → Redis `verified:<cookie>` + JSON `{"ok":true,"dest":"/..."}` → client `location.replace(dest + hash)` → next request hits cookie fast-path in init.lua
 
 ## Important rules
-- Thresholds duplicated in `core/config.lua` AND `engine.lua` — change one → reconcile other
+- Read threshold defaults and overrides from `engine.lua` and config at their current definitions; avoid maintaining a duplicate threshold table in this document
 - Engine MUST `return` immediately on whitelisted/good_bot_verified — debug headers set later in function won't fire (intentional, cookie/whitelist short-circuit is by design)
 - `cfg.pow.difficulty="000"` — affects user solve latency, don't change without explicit request
 - `JA3_PARTIAL_PENALTY=0` — no-stream arch never captures cipher list. Penalty would fire on EVERY HTTPS request → useless signal. Don't restore
-- ban_store_write MUST use SAME id source order as l7/ban/ban_store.lua read
+- Actor quarantine must bind the signed actor to the canonical host; never fall back to a shared IP/UA ban
 
 ## Update log
 - 2026-09-19 — **`ban:<ip>` trên IP edge Cloudflare: ban tập thể, và vô hiệu với kẻ tấn công. 72 khoá đang sống, TTL 30 ngày.**
