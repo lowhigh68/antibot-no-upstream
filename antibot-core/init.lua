@@ -8,6 +8,7 @@ local actor_token        = require "antibot.core.actor_token"
 local cookie_registry    = require "antibot.core.cookie_registry"
 local fleet              = require "antibot.detection.fleet"
 local fleet_check_block  = require "antibot.detection.fleet.check_block"
+local actor_ban_check = require "antibot.l7.ban.ban_store"
 local ip_ban_check       = require "antibot.l7.ban.ip_ban_check"
 local ip_tour            = require "antibot.detection.ip_tour"
 local xfilter_guard      = require "antibot.l7.expensive_filter_guard"
@@ -286,7 +287,13 @@ local function admit_dynamic(ctx)
     if operator_exit == true then return true end
     local _, exit = l7_surge.admit(ctx)
     if exit ~= true and ctx.resource_actual == false then
-        require("antibot.core.request_handoff").save(ctx)
+        if not require("antibot.core.request_handoff").save(ctx) then
+            ctx.action = "throttled"
+            ctx.action_reason = "handoff_capacity"
+            ngx.header["Retry-After"] = "3"
+            ngx.exit(503)
+            return true
+        end
     end
     return exit == true
 end
@@ -323,6 +330,8 @@ function _M.run()
     -- Hàm gom lại cũng để lần sau nâng một tín hiệu WAF lên khỏi trọng số 0 thì
     -- chỉ phải sửa MỘT chỗ, chứ không phải nhớ ra hai cửa thoát nằm cách nhau
     -- 15 dòng. `f9124a3` đã quên đúng chuyện đó với `waf_arg`.
+    local _, actor_exit = actor_ban_check.run(ctx)
+    if actor_exit then return end
     local verified = check_verified_cookie(ctx)
     if verified and not waf_signal(ctx) then
         -- Verification khong phai quyen enumerate vo han mot faceted endpoint.

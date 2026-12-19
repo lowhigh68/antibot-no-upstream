@@ -97,5 +97,22 @@ do
     check(stored["ban:198.51.100.9"] == nil, "disabled ban remains disabled")
     ngx = real_ngx
 end
+do
+    local original_ngx = ngx
+    local request, clock = 1, 0
+    package.loaded["resty.core.base"] = {get_request=function() return request end}
+    ngx = {req={start_time=function() return request end}, now=function() return clock end,
+           log=function() end, ERR=3}
+    local handoff = dofile(src .. "core/request_handoff.lua")
+    for i=1,8192 do request=i; assert(handoff.save({id=i})) end
+    request=8193
+    check(handoff.save({}) == false, "handoff capacity refuses new entry")
+    clock=1000; request=1
+    check(handoff.take().id == 1, "long request retains context beyond 300s")
+    check(handoff.take() == nil, "handoff consumes context once")
+    request=8193
+    check(handoff.save({id=8193}), "released handoff slot is reusable")
+    ngx=original_ngx
+end
 io.write(string.format("review_contract: %d qua, %d hong\n", pass, fail))
 if fail > 0 then os.exit(1) end

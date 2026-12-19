@@ -49,8 +49,7 @@ function _M.run(ctx)
                 " uri=", ngx.var.uri or "?")
             return true, false
         end
-        challenge.run(ctx)
-        return true, true
+        return true, challenge.run(ctx) == true
 
     else
         return true, false

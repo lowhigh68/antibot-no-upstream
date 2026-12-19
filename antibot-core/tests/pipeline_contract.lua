@@ -279,6 +279,7 @@ package.loaded["antibot.detection.fleet"] = {
     start_timer = function() counts.fleet_timer = counts.fleet_timer + 1 end,
 }
 package.loaded["antibot.detection.fleet.check_block"] = layer("fleet.block", "run")
+package.loaded["antibot.l7.ban.ban_store"] = layer("actor.ban", "run")
 package.loaded["antibot.l7.ban.ip_ban_check"] = layer("ipban", "run")
 package.loaded["antibot.detection.ip_tour"] = layer("iptour", "run")
 package.loaded["antibot.l7.expensive_filter_guard"] = layer("xfilter", "run")
@@ -1004,5 +1005,17 @@ do
     eq(tiers.verified, nil, "verified (Googlebot/Bingbot) KHONG bi chan")
 end
 
+for _, case in ipairs({{verified_cookie=true}, {class="resource", group="resource"}}) do
+    case.exit_at = "actor.ban"
+    reset(case); root.run()
+    eq(event_count("actor.ban"), 1, "actor lookup precedes fast paths")
+    eq(counts.admitted, 0, "actor rejection never reaches backend")
+end
+reset({resource_actual=false})
+package.loaded["antibot.core.request_handoff"].save = function() return false end
+root.run()
+eq(counts.exit_code, 503, "handoff saturation cannot lose admitted context upstream")
+root.log()
+eq(counts.released, 1, "handoff failure releases acquired slots in log")
 io.write(string.format("pipeline_contract: %d qua, %d hong\n", pass, fail))
 if fail > 0 then os.exit(1) end

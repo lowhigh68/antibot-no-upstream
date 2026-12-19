@@ -219,5 +219,15 @@ do
        "UA ghep nhieu scraper lay token o dau chuoi")
 end
 
+package.loaded["antibot.enforcement.challenge"].run = function() return false end
+ngx.var.http_accept = "text/html"
+store[one.ban] = "1"
+local degraded = ctx()
+local reader = assert(loadfile(SRC .. "l7/ban/ban_store.lua"))()
+local _, stopped = reader.run(degraded)
+eq(stopped, false, "failed recovery challenge continues pipeline")
+ok(degraded.identity ~= nil, "early recovery challenge has identity")
+local _, second = reader.run(degraded)
+eq(second, false, "actor lookup is once per request")
 print(("quarantine_contract: %d qua, %d hong"):format(pass,fail))
 if fail>0 then os.exit(1) end

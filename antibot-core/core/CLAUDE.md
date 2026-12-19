@@ -11,7 +11,7 @@ Header values are read for provenance, classification and trust; this is not
 an exclusively header-name pipeline. Redis writers extend beyond goodbot_seed.
 `request_handoff` preserves static-miss admission state across named redirects
 that clear ngx.ctx. Worker-local request-pointer + start-time keys are consumed
-once in log phase, bounded to 8192 entries/300s, with no Redis/client key.
+once in log phase, bounded to 8192 live entries, with no Redis/client key. Entries survive until log phase; saturation returns 503 before backend, with ordinary log-phase release.
 
 
 - 2026-12-13: RWB keeps its global `shadow` default. Its sole `canaries` row

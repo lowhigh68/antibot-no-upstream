@@ -5,6 +5,8 @@ local quarantine = require "antibot.core.network_quarantine"
 local decision = require "antibot.core.decision"
 
 function _M.run(ctx)
+    if ctx.actor_ban_checked then return false, false end
+    ctx.actor_ban_checked = true
     local qcfg = cfg.network_quarantine or {}
     if qcfg.enabled == false then
         ctx.banned = false
@@ -42,6 +44,12 @@ function _M.run(ctx)
     local accept = (ctx.req and ctx.req.accept) or ngx.var.http_accept or ""
     local html_navigation = accept:find("text/html", 1, true) ~= nil
     if html_navigation then
+        -- Early quarantine runs before the ordinary fingerprint lane.
+        if not ctx.identity then
+            ctx.identity = require("antibot.core.fingerprint.identity").build_from(ctx.ip, ctx.ua)
+            ctx.fp_light = ctx.identity
+            if not ctx.identity then return false, false end
+        end
         pool.safe_set(keys.hit, tostring(ngx.time()), 300)
         ctx.action        = "challenge"
         ctx.action_reason = "actor_quarantine_challenge"
@@ -54,8 +62,7 @@ function _M.run(ctx)
         ngx.log(ngx.INFO,
             "[ban_store] actor recovery challenge actor=",
             keys.id:sub(1, 8), "... host=", keys.host)
-        require("antibot.enforcement.challenge").run(ctx)
-        return true, true
+        return true, require("antibot.enforcement.challenge").run(ctx) == true
     end
 
     -- A seal hit is activity, not new evidence: never refresh the sentence or
