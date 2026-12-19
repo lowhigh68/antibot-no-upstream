@@ -1924,8 +1924,8 @@ do
             "       dung lo hong ma no sinh ra de chan.\n")
     else pass = pass + 1 end
 
-    if not cix:find("ip_scope.is_private", 1, true) then
-        bad("  SAI  ctx/init.lua khong con phep kiem tu choi dia chi noi bo do\n" ..
+    if not cix:find("ip_scope.is_non_public", 1, true) then
+        bad("  SAI  ctx/init.lua khong con phep kiem tu choi dia chi non-public do\n" ..
             "       header khai. `CF-Connecting-IP: 127.0.0.1` se tro thanh\n" ..
             "       `ctx.ip` va mien toan bo pipeline.\n")
     else pass = pass + 1 end
