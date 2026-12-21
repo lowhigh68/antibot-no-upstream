@@ -20,7 +20,8 @@ if grep -qxF "$line" "$work/csf/csfpre.sh"; then echo "FAIL legacy remains"; exi
 if grep -qxF "$legacy" "$work/csf/csfpre.sh"; then echo "FAIL broad legacy remains"; exit 1; fi
 chmod -x "$work/csf/csfpre.sh"
 hairpin_persist "$line"
-[ -x "$work/csf/csfpre.sh" ]
+# Check the mode bit, not access(X_OK): on a noexec /tmp, -x is false even for root.
+[ -n "$(find "$work/csf/csfpre.sh" -perm -u=x)" ]
 FILTER_DOMAIN='' DO_FIX_HAIRPIN=true DRY_RUN=false HAIRPIN_CONFIRM_IP=8.8.4.4
 ip(){ if [ "$2" = route ]; then echo '8.8.4.4 via 10.0.0.1 dev eth0 src 10.0.0.2'; fi; }
 dig(){ :; }; hostname(){ echo host.example; }
