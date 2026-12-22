@@ -339,6 +339,18 @@ function _M.resolve_unverified(ctx)
         ctx.good_bot_verified = nil
         return "operator"
     end
+    -- ctx.ip is an unresolved proxy edge (Cloudflare without an active origin
+    -- proof): PTR/ASN describe the EDGE, not the client, so a mismatch is no
+    -- evidence of impersonation. maitel.vn 22-12: 5.929 fake_good_bot/24h on
+    -- Googlebot/bingbot/Meta, every one from a CF edge address.
+    if ctx.ip_is_aggregate == true then
+        ctx.automation_tier   = "unknown"
+        ctx.automation_proof  = "proxy_edge"
+        ctx.bot_ua            = "proxy_edge_unverifiable"
+        ctx.bot_score         = 0.4
+        ctx.good_bot_verified = nil
+        return "unknown"
+    end
     if degraded or ctx.good_bot_registered ~= true then
         ctx.automation_tier  = "unknown"
         ctx.automation_proof = degraded and "dns_unavailable" or "unproven_claim"

@@ -74,6 +74,10 @@ _M.proxy_origin = {
         enabled = true,
         header       = "cf-connecting-ip",
         proof_header = "x-antibot-origin-proof",
+        -- Zone without an active origin proof: use CF-Connecting-IP only as a
+        -- per-client partition key (no trust, no persistent IP punishment).
+        -- false = keep the whole edge as one aggregate address.
+        unproven_client = true,
     },
     generic = {
         rules = {

@@ -1089,3 +1089,31 @@ else
     echo '      .htaccess chan duong HTTP, nhung KHONG chan include()/LFI.'
     echo "      Soi tung tep: tep cua plugin hop phap hay webshell?"
 fi
+
+echo
+echo "── 26. domain sau Cloudflare CHUA co origin-proof ─────────────"
+# maitel.vn 22-12: site chuyen ra sau CF, khong ai bat origin-proof, nen ctx.ip
+# la EDGE (`pxagg=true pxerr=proof_missing`) suot ~20 gio. Googlebot/Bing/Meta
+# bi gan fake_good_bot va khach bi ha nguong challenge vi ip_risk cua edge.
+# Ma da gac hai duong do, nhung domain o day van MAT phan quyet theo IP khach:
+# Admin -> Origin proof -> Enable -> cho Seen -> Activate.
+_cf_af=$(since "$L" antibot.log)
+if [ -z "$_cf_af" ]; then
+    echo "  khong co antibot.log nao moi hon $T — khong do duoc"
+else
+    catf $_cf_af | awk '
+        / px=cloudflare / {
+            d = "-"; e = "-"
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^domain=/) d = substr($i, 8)
+                else if ($i ~ /^pxerr=/) e = substr($i, 7)
+            }
+            n[d]++
+            if (e ~ /^proof_/) miss[d]++
+        }
+        END {
+            k = 0
+            for (d in miss) { printf "  %-40s %7d/%-7d luot qua CF chua proof\n", d, miss[d], n[d]; k++ }
+            if (!k) print "  0 domain — moi luot qua CF deu da khoi phuc IP khach (hoac khong co luot CF)"
+        }'
+fi

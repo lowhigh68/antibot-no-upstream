@@ -103,7 +103,9 @@ function _M.write(ctx)
     -- visitors create one synthetic fleet and could keep fl:dyn:<edge-CIDR>
     -- alive indefinitely.  This gate must precede every Redis read/write.
     -- A restored client has ip_is_aggregate=false and remains fully observed.
-    if not ctx or ctx.ip_is_aggregate == true then return end
+    -- An unproven CF header value is a partition key, never a subnet sentence.
+    if not ctx or ctx.ip_is_aggregate == true
+       or ctx.ip_claim_unproven == true then return end
 
     -- Trusted ASN bypass (performance — see trusted.lua)
     if trusted.is_trusted(ctx) then return end

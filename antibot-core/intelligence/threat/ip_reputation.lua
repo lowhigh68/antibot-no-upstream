@@ -18,7 +18,13 @@ function _M.run(ctx)
     local rep_val = pool.safe_get("rep:" .. ip)
     ctx.ip_rep = tonumber(rep_val) or 0.0
 
-    -- Runtime IP risk (Attack 1: UA switching detection)
+    -- Runtime IP risk (Attack 1: UA switching detection). An unresolved proxy
+    -- edge is not one client: ip_risk:<edge> would lower the challenge bar
+    -- (engine 55 -> 40) for everyone behind it. Threat-feed rep stays above.
+    if ctx.ip_is_aggregate == true then
+        ctx.ip_risk = 0.0
+        return
+    end
     local risk_val = pool.safe_get(state_scope.ip_risk_key(ctx, ip))
     ctx.ip_risk = tonumber(risk_val) or 0.0
 

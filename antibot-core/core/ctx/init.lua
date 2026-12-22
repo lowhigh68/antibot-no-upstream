@@ -124,6 +124,7 @@ function _M.init(ctx)
     ctx.proxy_proof_zone         = nil
     ctx.proxy_proof_generation   = nil
     ctx.ip_is_aggregate          = false
+    ctx.ip_claim_unproven        = false  -- CF header used without origin proof
     ctx.client_ip_source         = "tcp"
     ctx.transport_scope          = "client"
 

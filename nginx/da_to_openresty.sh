@@ -337,7 +337,7 @@ LEOF
         proxy_pass ${backend};
 ${proxy_ssl}
         proxy_set_header Host              \$host;
-        proxy_set_header X-Client-IP       \$remote_addr;
+        proxy_set_header X-Client-IP       \$antibot_client_ip;
         proxy_set_header X-Forwarded-For   \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto ${fwd_proto};
         proxy_set_header X-Forwarded-Host  \$host;
@@ -456,6 +456,9 @@ server {
     index index.php index.html index.htm;
 
     set \$antibot_debug "0";
+    # Lua (core/proxy_origin.lua) ghi de bang IP khach khi request di qua
+    # proxy da nhan dang (Cloudflare); Apache doc no qua X-Client-IP.
+    set \$antibot_client_ip \$remote_addr;
     access_by_lua_block {
         require("antibot").run()
     }
@@ -483,7 +486,7 @@ ${mail_loc}
     location / {
         proxy_buffering off;
         proxy_pass      http://${APACHE_HTTP};
-        proxy_set_header X-Client-IP       \$remote_addr;
+        proxy_set_header X-Client-IP       \$antibot_client_ip;
         proxy_set_header X-Accel-Internal  /nginx_static_files;
         proxy_set_header Host              \$host;
         proxy_set_header X-Forwarded-For   \$proxy_add_x_forwarded_for;
@@ -555,6 +558,9 @@ server {
     }
 
     set \$antibot_debug "0";
+    # Lua (core/proxy_origin.lua) ghi de bang IP khach khi request di qua
+    # proxy da nhan dang (Cloudflare); Apache doc no qua X-Client-IP.
+    set \$antibot_client_ip \$remote_addr;
     access_by_lua_block {
         require("antibot").run()
     }
@@ -585,7 +591,7 @@ ${mail_loc}
         proxy_ssl_name        \$host;
         proxy_ssl_verify      off;
         proxy_pass            https://${APACHE_HTTPS};
-        proxy_set_header      X-Client-IP       \$remote_addr;
+        proxy_set_header      X-Client-IP       \$antibot_client_ip;
         proxy_set_header      X-Accel-Internal  /nginx_static_files;
         proxy_set_header      Host              \$host;
         proxy_set_header      X-Forwarded-For   \$proxy_add_x_forwarded_for;

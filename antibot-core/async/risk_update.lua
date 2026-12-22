@@ -82,6 +82,12 @@ function _M.run(ctx)
     if not id or class == "resource" then
         return
     end
+    -- Unresolved proxy edge (Cloudflare without active origin proof): both
+    -- risk:<md5(edge|ua)> and ip_risk:<edge> are collective. maitel.vn 22-12:
+    -- wrongful fake_good_bot blocks raised them for every human on the edge.
+    if ctx.ip_is_aggregate == true then
+        return
+    end
 
     local score    = ctx.score  or 0
     local action   = ctx.action or "allow"
@@ -89,6 +95,7 @@ function _M.run(ctx)
     local verified = ctx.verified or false
     local risk_key = state_scope.risk_key(ctx, id)
     local ip_risk_key = ip ~= "" and state_scope.ip_risk_key(ctx, ip) or nil
+    local unproven_ip = ctx.ip_claim_unproven == true
 
     local rise_factor = class == "interaction"
         and RISE_FACTOR_INTERACT
@@ -125,7 +132,11 @@ function _M.run(ctx)
 
         -- ── IP-level risk (Attack 1 + network resilience) ──────
         -- Only update for valid, non-local IPs.
-        if ip ~= "" and ip ~= "127.0.0.1" and ip ~= "::1" then
+        -- ctx.ip from an unproven CF header: ip_risk is neither raised (would
+        -- poison another person's real IP) nor decayed (would let a forger
+        -- launder their own direct IP). Identity risk below still applies.
+        if ip ~= "" and ip ~= "127.0.0.1" and ip ~= "::1"
+           and not unproven_ip then
 
             local ip_cur = tonumber(red:get(ip_risk_key)) or 0.0
             local ip_new

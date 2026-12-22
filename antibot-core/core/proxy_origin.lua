@@ -63,6 +63,7 @@ local function compile_rule(raw, fallback_name)
         hosts  = raw.hosts or {},
         ranges = ranges,
         require_origin_proof = raw.require_origin_proof == true,
+        unproven_client = raw.unproven_client == true,
         proof_header = tostring(raw.proof_header
             or "x-antibot-origin-proof"):lower(),
     }
@@ -85,6 +86,8 @@ local function build_rules()
             hosts  = {},
             cidrs  = cf_cidrs,
             require_origin_proof = true,
+            -- false = old behaviour (proofless zone stays one aggregate edge).
+            unproven_client = cf.unproven_client ~= false,
             proof_header = cf.proof_header,
         }, "cloudflare")
         if rule then out[#out + 1] = rule end
@@ -229,8 +232,7 @@ function _M.is_cloudflare(ip)
     return false
 end
 
-function _M.run(ctx)
-    ctx = ctx or {}
+local function resolve(ctx)
     local peer = ctx.ip_tcp
     if not peer or peer == "" then peer = ip_scope.tcp_peer() end
     peer = ip_cidr.normalize(peer) or tostring(peer or "")
@@ -258,6 +260,7 @@ function _M.run(ctx)
     ctx.proxy_proof_zone         = nil
     ctx.behind_proxy             = false
     ctx.ip_is_aggregate          = false
+    ctx.ip_claim_unproven        = false
     ctx.client_ip_source         = "tcp"
     ctx.transport_scope          = "client"
 
@@ -331,11 +334,35 @@ function _M.run(ctx)
             end
         end
         if not proof_ok then
-            ctx.ip                       = peer
             ctx.proxy_client_ip_verified = false
-            ctx.client_ip_source         = "proxy_edge"
             ctx.proxy_header_error       = "proof_" .. tostring(proof_state or "invalid")
             ctx.proxy_degraded           = true
+            -- Unproven mode (2026-12-22, maitel.vn): customers cannot be
+            -- expected to configure a CF Transform Rule, and an aggregate edge
+            -- made every visitor share one IP state. A proofless (or not yet
+            -- activated) zone therefore uses the CF header as a PARTITION key
+            -- so scoring/rate/session behave per client as on direct traffic.
+            -- It grants nothing: ip_claim_unproven blocks self/LAN trust
+            -- (proxy_client_ip_verified stays false) and every persistent
+            -- IP-keyed punitive write, so a forged value can only hurt the
+            -- forger. A present-but-invalid proof stays aggregate.
+            local unproven_ok = rule.unproven_client
+                and (proof_state == "missing"
+                     or tostring(proof_state):sub(1, 9) == "registry_")
+            local client, _, hops, source
+            if unproven_ok then
+                client, _, hops, source = extract_client(rule, h, rules)
+            end
+            if client and not trusted_by(rules, client) then
+                ctx.ip                = client
+                ctx.ip_claim_unproven = true
+                ctx.client_ip_source  = "unproven_" .. tostring(source or rule.header)
+                ctx.proxy_hops        = hops
+                ctx.ip_is_aggregate   = false
+                return true, false
+            end
+            ctx.ip                       = peer
+            ctx.client_ip_source         = "proxy_edge"
             ctx.ip_is_aggregate          = true
             return true, false
         end
@@ -366,6 +393,27 @@ function _M.run(ctx)
     end
 
     return true, false
+end
+
+-- Apache behind OpenResty learns the client from X-Client-IP.  The generator
+-- (nginx/da_to_openresty.sh) declares `set $antibot_client_ip $remote_addr`
+-- per server and sends that variable instead of $remote_addr, so a request
+-- through a proxy reaches Apache with the same client address Lua scores.
+-- Only a client separated from the edge (verified or unproven) is exported;
+-- an aggregate edge keeps $remote_addr.  pcall: a vhost generated before this
+-- change has no such variable and must keep working unchanged.
+local function export_backend_ip(ctx)
+    if ctx.behind_proxy and not ctx.ip_is_aggregate
+       and ctx.ip and ctx.ip ~= "" and ctx.ip ~= ctx.ip_tcp then
+        pcall(function() ngx.var.antibot_client_ip = ctx.ip end)
+    end
+end
+
+function _M.run(ctx)
+    ctx = ctx or {}
+    local ok, exit = resolve(ctx)
+    export_backend_ip(ctx)
+    return ok, exit
 end
 
 function _M.rules_for_test()

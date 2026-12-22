@@ -2294,6 +2294,17 @@ do
                 "       `ctx.ip_is_aggregate`. Dia chi edge reverse proxy khong dinh\n" ..
                 "       danh ai => ban tap the, va bot di vong bang cach ket noi\n" ..
                 "       lai qua edge khac. Xem ban_store_write.lua.\n", f, what)
+        elseif not src:find("ip_claim_unproven", 1, true) then
+            -- 2026-12-22: CF zone without origin proof uses CF-Connecting-IP
+            -- as a partition key only. A forged value must not ban a real IP.
+            bad("  SAI  %s ghi `ban:<ip>` (%s) nhung KHONG co cong\n" ..
+                "       `ctx.ip_claim_unproven` (IP tu header CF chua co proof).\n", f, what)
+        else pass = pass + 2 end
+    end
+    do
+        local fagg_u = slurp(SRC .. "detection/fleet/aggregator.lua") or ""
+        if not fagg_u:find("ip_claim_unproven", 1, true) then
+            bad("  SAI  fleet aggregator ghi subnet state tu IP CF chua co proof.\n")
         else pass = pass + 1 end
     end
 

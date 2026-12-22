@@ -86,7 +86,8 @@ function _M.run(ctx)
         -- `not ctx.ip_is_aggregate`: mot edge reverse proxy tap hop luu luong cua
         -- rat nhieu khach, nen `ip_rate` cao o day la binh thuong va `ban:<ip>`
         -- la ban tap the. Xem `enforcement/ban/ban_store_write.lua`.
-        if not ctx.ip_shared_verified and not ctx.ip_is_aggregate then
+        if not ctx.ip_shared_verified and not ctx.ip_is_aggregate
+           and not ctx.ip_claim_unproven then
             local ttl = cfg.rate.ip_surge_ban_ttl or 300
             pool.safe_set("ban:" .. ctx.ip, "1", ttl)
             pool.safe_set("ban:hit:" .. ctx.ip, tostring(ngx.time()), 300)

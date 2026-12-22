@@ -151,9 +151,12 @@ function _M.check(ctx)
         return true, "lan_internal"
     end
 
-    -- 3. IP whitelist
-    local val = pool.safe_get("wl:" .. ip)
-    if val == "1" then return true, "ip_whitelist" end
+    -- 3. IP whitelist. Never from an unproven CF header value: the operator
+    -- whitelist is the strongest bypass and must not be claimable.
+    if ctx.ip_claim_unproven ~= true then
+        local val = pool.safe_get("wl:" .. ip)
+        if val == "1" then return true, "ip_whitelist" end
+    end
 
     -- 4. URL whitelist
     local url_list = pool.safe_get("wl:url_list")

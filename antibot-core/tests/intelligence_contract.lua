@@ -234,6 +234,49 @@ do
     ok(store["risk:self:one.test:self-id"] == "0.7000",
        "updating site two does not mutate site one")
 
+    -- maitel.vn 22-12: behind Cloudflare without origin proof, ctx.ip is the
+    -- EDGE and identity = md5(edge|ua). risk:<id> and ip_risk:<edge> are then
+    -- shared by every client of that edge: wrongful fake_good_bot blocks
+    -- raised ip_risk:<edge>, which dropped the challenge bar 55 -> 40 for
+    -- every human behind it. Neither key may be read or written.
+    self_mode = false
+    ngx.var.server_name, ngx.var.host = "one.test", "one.test"
+    store["risk:edge-id"] = "0.9000"
+    store["ip_risk:172.70.34.53"] = "0.9000"
+    local edge = {
+        identity = "edge-id", ip = "172.70.34.53", ip_is_aggregate = true,
+        req = { host = "one.test" },
+    }
+    risk_load.run(edge)
+    ip_rep.run(edge)
+    eq(edge.risk, 0.0, "aggregate edge: identity risk is not read")
+    eq(edge.ip_risk, 0.0, "aggregate edge: ip_risk is not read")
+    edge.score, edge.action, edge.req_class, edge.bot_score =
+        100, "block", "navigation", 0.85
+    local writes_before = #writes
+    risk_update.run(edge)
+    eq(#writes, writes_before, "aggregate edge: risk_update writes nothing")
+    eq(store["ip_risk:172.70.34.53"], "0.9000",
+       "aggregate edge: ip_risk:<edge> is not raised")
+
+    -- Unproven CF claim (no origin proof): ctx.ip is a per-client partition
+    -- key. Identity risk works as on direct traffic, but a possibly forged
+    -- address must never raise the ip_risk of someone else's real IP.
+    store["ip_risk:8.8.4.4"] = "0.5000"
+    store["risk:claim-id"] = nil
+    local claim = {
+        identity = "claim-id", ip = "8.8.4.4", ip_claim_unproven = true,
+        req = { host = "one.test" },
+    }
+    ip_rep.run(claim)
+    eq(claim.ip_risk, 0.5, "unproven claim: per-client ip_risk is read")
+    claim.score, claim.action, claim.req_class, claim.bot_score =
+        100, "block", "navigation", 0.85
+    risk_update.run(claim)
+    ok(store["risk:claim-id"] ~= nil, "unproven claim: identity risk is written")
+    eq(store["ip_risk:8.8.4.4"], "0.5000",
+       "unproven claim: ip_risk:<claimed ip> is not raised")
+
     -- fp_light is the session/graph key. It is scoped only for trusted self
     -- traffic; the coarse identity/network_id used by quarantine stays intact.
     package.loaded["antibot.core.fingerprint.identity"] = {

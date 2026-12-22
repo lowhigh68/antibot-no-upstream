@@ -142,6 +142,34 @@ eq(integrated_known.automation_tier, "contradicted",
 eq(integrated_known.bot_ua, "fake_good_bot",
    "registered mismatch still reaches hard fake verdict")
 
+-- maitel.vn 22-12: Googlebot qua Cloudflare chua co origin-proof. ctx.ip la
+-- edge CF, nen DNS/ASN tra loi ve EDGE chu khong ve client: khong mau thuan.
+local edge_unit = {
+    good_bot_registered = true,
+    ip_is_aggregate = true,
+    dns_rev_valid = false,
+    bot_ua = "fake_good_bot",
+    bot_score = 0.9,
+}
+eq(bot.resolve_unverified(edge_unit), "unknown",
+   "registered claim seen only through a proxy edge is unknown")
+eq(edge_unit.bot_ua, "proxy_edge_unverifiable",
+   "proxy-edge claim is not labelled fake")
+eq(edge_unit.bot_score, 0.4,
+   "proxy-edge claim keeps neutral automation score")
+ok(edge_unit.good_bot_verified ~= true,
+   "proxy-edge claim earns no crawler trust")
+
+local integrated_edge = {
+    fixture_claim = true, fixture_registered = true,
+    ip = "172.70.34.53", ip_is_aggregate = true,
+}
+bot.run(integrated_edge)
+eq(integrated_edge.automation_tier, "unknown",
+   "full bot lane: registered claim via aggregate edge stays unknown")
+ok(integrated_edge.bot_ua ~= "fake_good_bot",
+   "full bot lane: aggregate edge never reaches hard fake verdict")
+
 local integrated_wrapped = {
     fixture_claim = true, fixture_registered = true,
     fixture_wrapped = true, ip = "203.0.113.24",

@@ -266,7 +266,8 @@ function _M.run(ctx)
         -- nen `ban:<ip>` o day la ban tap the. Xem khoi chu thich o
         -- `enforcement/ban/ban_store_write.lua` (72 khoa edge CF do 19-09).
         -- `ip_tour` la buoc 10, `proxy_origin` buoc 6 ⇒ co da duoc ghi.
-        if strikes >= (c.strike_ban or 12) and not ctx.ip_is_aggregate then
+        if strikes >= (c.strike_ban or 12) and not ctx.ip_is_aggregate
+           and not ctx.ip_claim_unproven then
             local age_key = "iptour:age:" .. ip
             local first   = pool.safe_get(age_key)
             local ttl

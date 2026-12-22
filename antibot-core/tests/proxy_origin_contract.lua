@@ -161,6 +161,7 @@ local function request(peer, headers, host, opts)
     ngx.var.host = host or "example.test"
     ngx.var.remote_addr = opts.remote_addr or peer
     ngx.var.realip_remote_addr = opts.realip_remote_addr or ""
+    ngx.var.antibot_client_ip = ngx.var.remote_addr
     local ctx = {
         ip = ngx.var.remote_addr,
         ip_tcp = opts.ctx_peer or (opts.realip_remote_addr ~= "" and opts.realip_remote_addr or peer),
@@ -211,16 +212,105 @@ do
     local c = request("173.245.48.10", {
         ["cf-connecting-ip"] = "8.8.4.4",
     }, "not-listed.example")
-    eq(c.ip, "173.245.48.10", "missing proof cannot consume Cloudflare header")
+    -- Unproven mode (2026-12-22): the header is a per-client partition key.
+    eq(c.ip, "8.8.4.4", "proofless CF header partitions clients")
+    eq(c.ip_claim_unproven, true, "proofless client IP is marked unproven")
     eq(c.proxy_verified, true, "proofless Host still recognizes Cloudflare topology")
     eq(c.proxy_client_ip_verified, false,
        "proofless Host has no client-IP provenance")
     eq(c.proxy_header_error, "proof_missing",
        "proofless Host emits explicit degraded reason")
-    eq(c.ip_is_aggregate, true,
-       "proofless Cloudflare edge cannot receive collective IP verdict")
+    eq(c.ip_is_aggregate, false, "proofless claim is not one collective edge")
+    eq(c.client_ip_source, "unproven_cf-connecting-ip", "unproven provenance")
+    eq(c.ip_tcp, "173.245.48.10", "edge stays in ip_tcp")
     eq(c.proxy_spoof, false,
        "known Cloudflare topology is degraded, not a direct-header spoof")
+    eq(ngx.var.antibot_client_ip, "8.8.4.4",
+       "Apache receives the unproven client, not the edge")
+end
+
+do
+    -- Backend export: proven client exported; direct traffic untouched.
+    request("173.245.48.10", {
+        ["cf-connecting-ip"] = "8.8.4.4",
+        ["x-antibot-origin-proof"] = origin_header("example.test"),
+    })
+    eq(ngx.var.antibot_client_ip, "8.8.4.4", "Apache receives proven client")
+    request("8.8.8.8", { ["cf-connecting-ip"] = "1.1.1.1" }, "plain.example")
+    eq(ngx.var.antibot_client_ip, "8.8.8.8",
+       "direct request keeps remote_addr for Apache")
+    -- A vhost generated before the variable existed must not break.
+    local saved_var = ngx.var
+    ngx.var = setmetatable({}, {
+        __index = saved_var,
+        __newindex = function(t, k, v)
+            if k == "antibot_client_ip" then error("variable not found for writing") end
+            rawset(t, k, v)
+        end,
+    })
+    local okrun = pcall(proxy.run, {
+        ip = "173.245.48.10", ip_tcp = "173.245.48.10",
+        req = { host = "not-listed.example" },
+    })
+    ngx.var = saved_var
+    ok(okrun, "missing nginx variable does not fail the request")
+end
+
+do
+    -- A claim that is itself a Cloudflare address (Worker subrequest) stays
+    -- aggregate, as on the proven path.
+    local c = request("173.245.48.10", {
+        ["cf-connecting-ip"] = "173.245.48.99",
+    }, "not-listed.example")
+    eq(ngx.var.antibot_client_ip, "173.245.48.10",
+       "aggregate edge keeps remote_addr for Apache")
+    eq(c.ip, "173.245.48.10", "unproven CF-range claim keeps edge")
+    eq(c.ip_is_aggregate, true, "unproven CF-range claim is aggregate")
+    eq(c.ip_claim_unproven, false, "aggregate edge is not an unproven claim")
+end
+
+do
+    local c = request("173.245.48.10", {
+        ["cf-connecting-ip"] = "127.0.0.1",
+    }, "not-listed.example")
+    eq(c.ip, "173.245.48.10", "unproven loopback claim rejected")
+    eq(c.ip_is_aggregate, true, "unproven loopback claim stays aggregate")
+end
+
+do
+    local c = request("173.245.48.10", {}, "not-listed.example")
+    eq(c.ip, "173.245.48.10", "proofless request without header keeps edge")
+    eq(c.ip_is_aggregate, true, "proofless request without header is aggregate")
+end
+
+do
+    -- Claiming the server's own public address grants no self privilege.
+    local saved_server = ngx.var.server_addr
+    ngx.var.server_addr = "8.8.8.9"
+    local c = request("173.245.48.10", {
+        ["cf-connecting-ip"] = "8.8.8.9",
+    }, "not-listed.example")
+    eq(require("antibot.core.ip_scope").is_self_ip("8.8.8.9"), true,
+       "fixture: claimed address really is a self address")
+    eq(c.ip, "8.8.8.9", "unproven self claim is only a partition key")
+    eq(c.self_request, nil, "unproven self claim sets no self_request")
+    eq(require("antibot.core.ip_scope").is_self(c), false,
+       "unproven self claim cannot grant self privilege")
+    ngx.var.server_addr = saved_server
+end
+
+do
+    -- Operator switch: unproven_client=false restores the old aggregate edge.
+    local rules = proxy.rules_for_test()
+    local cf_rule
+    for i = 1, #rules do if rules[i].name == "cloudflare" then cf_rule = rules[i] end end
+    cf_rule.unproven_client = false
+    local c = request("173.245.48.10", {
+        ["cf-connecting-ip"] = "8.8.4.4",
+    }, "not-listed.example")
+    cf_rule.unproven_client = true
+    eq(c.ip, "173.245.48.10", "switch off keeps edge")
+    eq(c.ip_is_aggregate, true, "switch off keeps aggregate")
 end
 
 do
@@ -345,6 +435,20 @@ do
     eq(allowed, false, "private proxy does not enter LAN whitelist")
     eq(reason, nil, "private proxy has no LAN allow reason")
 
+    package.loaded["antibot.core.redis_pool"].safe_get = function(k)
+        if k == "wl:8.8.4.4" then return "1" end
+        return nil
+    end
+    local claimed = request("173.245.48.10", {
+        ["cf-connecting-ip"] = "8.8.4.4",
+    }, "not-listed.example")
+    allowed, reason = whitelist.check(claimed)
+    eq(allowed, false, "unproven CF claim cannot use operator IP whitelist")
+    local real = request("8.8.4.4", {}, "plain.example")
+    allowed, reason = whitelist.check(real)
+    eq(reason, "ip_whitelist", "direct whitelisted IP still allowed")
+    package.loaded["antibot.core.redis_pool"].safe_get = function() return nil end
+
     local direct = request("10.30.0.7", {}, "plain.example")
     allowed, reason = whitelist.check(direct)
     eq(allowed, true, "direct private client retains LAN whitelist")
@@ -418,7 +522,9 @@ do
         ["cf-connecting-ip"] = "8.8.4.4",
         ["x-antibot-origin-proof"] = token,
     }, "example.test")
-    eq(c.ip, "173.245.48.10", "pending registry revokes cached proof")
+    eq(c.ip, "8.8.4.4", "pending registry falls back to unproven claim")
+    eq(c.ip_claim_unproven, true, "pending registry is not a proven client")
+    eq(c.proxy_client_ip_verified, false, "pending registry revokes cached proof")
     eq(c.proxy_header_error, "proof_registry_pending",
        "pending registry has explicit reason")
     eq(pending_observed, true, "pending proof observation is recorded")
