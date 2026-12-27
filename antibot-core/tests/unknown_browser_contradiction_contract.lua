@@ -10,6 +10,7 @@ end
 local ctx = {
     req_class = "unknown", device_sec_fetch_expected = true,
     device_type = "desktop_chrome", session_richness_own = 0,
+    ua = "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36",
     session_cookie_known = false, score = 80, action = "monitor",
 }
 local request = {scheme = "https", method = "GET", sec_fetch = false,
@@ -41,5 +42,28 @@ for name, change in pairs({
 end
 local blocked = copy(request); blocked.action = "block"
 check("blocked", ctx, blocked, false)
+for _, case in ipairs({
+    {"desktop_chrome", "Chrome/48.0.2564.116", false, "old_version"},
+    {"desktop_chrome", "Chrome/51.0.2704.103", false, "old_version"},
+    {"desktop_chrome", "Chrome/62.0.3202.94", false, "old_version"},
+    {"desktop_chrome", "Chrome/119.0.0.0", false, "old_version"},
+    {"desktop_chrome", "Chrome/120.0.0.0", true, "eligible_version"},
+    {"desktop_chrome", "Chrome/not-a-version", false, "unknown_version"},
+    {"desktop_chrome", "", false, "unknown_version"},
+    {"mobile_chrome_android", "Android Chrome/120.0.0.0 Mobile", true, "eligible_version"},
+    {"desktop_firefox", "Firefox/119.0", false, "old_version"},
+    {"desktop_firefox", "Firefox/120.0", true, "eligible_version"},
+    {"desktop_safari", "Version/16.6 Safari/605.1.15", false, "old_version"},
+    {"desktop_safari", "Version/17.0 Safari/605.1.15", true, "eligible_version"},
+    {"desktop_safari", "Safari/605.1.15", false, "unknown_version"},
+    {"custom_tab", "Chrome/131.0.0.0", false, "unsupported_family"},
+}) do
+    local c = copy(ctx); c.device_type, c.ua = case[1], case[2]
+    check(case[1] .. ":" .. case[2], c, request, case[3])
+    local _, reason = rule.matches(c, request)
+    if reason == case[4] then pass = pass + 1 else
+        fail = fail + 1; io.stderr:write("FAIL: version reason for ",case[2],"\n")
+    end
+end
 io.write(string.format("unknown_browser_contradiction_contract: %d qua, %d hong\n", pass, fail))
 os.exit(fail == 0 and 0 or 1)

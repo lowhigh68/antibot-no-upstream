@@ -133,6 +133,7 @@ _M.thresholds = {
 
 -- Candidate is logged as ubcwould=1. Only an explicit enforce setting
 -- changes allow/monitor to challenge; shadow is safe for shared deployment.
+-- ubcbase=1 retains the pre-version cohort; ubcver explains the version gate.
 _M.unknown_browser_contradiction = { mode = "shadow" }
 
 -- ── THANG BA NẤC CHO CIPHER LIST CỦA JA3 ────────────────────────────────

@@ -780,17 +780,23 @@ function _M.run(ctx)
     -- Raise only the uncapped score verdict. Later trust/operator/self-traffic
     -- caps remain authoritative; this is not a direct-request verdict.
     local ubc_mode = (cfg.unknown_browser_contradiction or {}).mode or "shadow"
+    if ubc_mode ~= "off" and ubc_mode ~= "enforce" then ubc_mode = "shadow" end
+    ctx.unknown_browser_contradiction_mode = ubc_mode
+    ctx.unknown_browser_contradiction_would = false
+    ctx.unknown_browser_contradiction_version = nil
     if ubc_mode ~= "off" then
         local req = ctx.req or {}
         local has_sec_fetch = (req.sec_fetch_mode or "") ~= ""
             or (req.sec_fetch_site or "") ~= ""
             or (req.sec_fetch_dest or "") ~= ""
-        if unknown_browser_contradiction.matches(ctx, {
+        local ubc_would, ubc_version = unknown_browser_contradiction.matches(ctx, {
             scheme = ngx.var.scheme,
             method = ngx.var.request_method,
             sec_fetch = has_sec_fetch,
             action = action,
-        }) then
+        })
+        ctx.unknown_browser_contradiction_version = ubc_version
+        if ubc_would then
             ctx.unknown_browser_contradiction_would = true
             if ubc_mode == "enforce" then
                 action = "challenge"

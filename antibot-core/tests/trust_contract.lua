@@ -355,6 +355,8 @@ do
     local function contradiction_candidate(extra)
         local c = {
             score = 80, score_multiplier = 0.5, req_class = "unknown",
+            ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            device_type = "desktop_chrome",
             device_sec_fetch_expected = true, session_richness_own = 0,
             session_cookie_known = false, ip = "203.0.113.201",
             operator_network_name = "no-cap", operator_network_mode = "none",
@@ -379,6 +381,25 @@ do
        "self-traffic cap retains reason")
     local dns_degraded = contradiction_candidate({ good_bot_shared_asn_degraded = true })
     eq(engine.run(dns_degraded), "monitor", "DNS-degraded cap survives contradiction")
+    local classifier = assert(loadfile(src .. "core/fingerprint/device_classifier.lua"))()
+    for _, version in ipairs({"48.0.2564.116", "51.0.2704.103", "62.0.3202.94", "unknown", "131.0.0.0"}) do
+        local c = contradiction_candidate()
+        c.ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/" .. version .. " Safari/537.36"
+        local info = classifier.classify(c.ua, "https", false, false)
+        for k,v in pairs(info) do c[k] = v end
+        eq(c.device_sec_fetch_expected, true, "shared classifier remains unchanged: " .. version)
+        eq(engine.run(c), version == "131.0.0.0" and "challenge" or "monitor",
+           "classifier -> engine gates browser version: " .. version)
+    end
+    local ubc_cfg = package.loaded["antibot.core.config"].unknown_browser_contradiction
+    ubc_cfg.mode = "shadow"
+    local shadow = contradiction_candidate()
+    eq(engine.run(shadow), "monitor", "version-gated shadow preserves action")
+    eq(shadow.unknown_browser_contradiction_would, true, "shadow records eligible version")
+    local old_shadow = contradiction_candidate({ua="Chrome/48.0.0.0"})
+    eq(engine.run(old_shadow), "monitor", "shadow preserves old browser verdict")
+    eq(old_shadow.unknown_browser_contradiction_version, "old_version", "shadow records excluded old cohort")
+    ubc_cfg.mode = "enforce"
     ngx.var.scheme, ngx.var.request_method = nil, nil
 
     -- Weak claimed bots are measured per host+bot, but shadow mode must not
