@@ -1909,4 +1909,65 @@ function _M.endpoint_sens(uri)
     return _M.endpoint_sensitivity.default
 end
 
+-- ── GIA TRI RIENG CUA TUNG MAY: /etc/antibot/config.local.lua ──────────
+-- File nay deploy chung qua git. Sua tay no tren server thi lan `git pull`
+-- sau bi tu choi ("local changes would be overwritten"). Gia tri rieng cua
+-- mot may dat vao file override NGOAI git va ngoai rsync, vi du:
+--     return { tls = { ja3_cipher = "probe" } }
+-- File chi la DU LIEU: chay trong moi truong rong, khong goi duoc ham nao.
+-- Chi ghi de khoa DA CO o day va cung kieu; khoa la o cap dau hoac sai kieu
+-- bi bo qua (go nham ten khong duoc am tham thanh "da cau hinh"). Moi loi
+-- vao `_M.local_override_errors`; deploy.sh tu choi reload khi danh sach do
+-- khong rong. File hong cu phap thi bo CA file, ve mac dinh.
+do
+    local path = os.getenv("ANTIBOT_CONFIG_LOCAL") or "/etc/antibot/config.local.lua"
+    local errors = {}
+    local function merge(dst, src, name)
+        for k, v in pairs(src) do
+            local key = name .. "." .. tostring(k)
+            local cur = dst[k]
+            if cur == nil then
+                if name == "cfg" then
+                    errors[#errors + 1] = "khoa la " .. key
+                else
+                    dst[k] = v
+                end
+            elseif type(cur) ~= type(v) then
+                errors[#errors + 1] = key .. ": kieu " .. type(v)
+                    .. " khac mac dinh " .. type(cur)
+            elseif type(v) == "table" then
+                merge(cur, v, key)
+            else
+                dst[k] = v
+            end
+        end
+    end
+    local fh = io.open(path, "rb")
+    if fh then
+        local src = fh:read("*a")
+        fh:close()
+        local chunk, err = loadstring(src, "=" .. path)
+        if not chunk then
+            errors[#errors + 1] = "cu phap: " .. tostring(err)
+        else
+            setfenv(chunk, {})
+            local ok, t = pcall(chunk)
+            if not ok then
+                errors[#errors + 1] = "chay loi: " .. tostring(t)
+            elseif type(t) ~= "table" then
+                errors[#errors + 1] = "phai `return { ... }`"
+            else
+                merge(_M, t, "cfg")
+                _M.local_override = path
+            end
+        end
+        for _, e in ipairs(errors) do
+            if ngx and ngx.log then
+                ngx.log(ngx.ERR, "[config.local] ", path, ": ", e)
+            end
+        end
+    end
+    _M.local_override_errors = errors
+end
+
 return _M

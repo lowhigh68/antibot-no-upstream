@@ -14,6 +14,7 @@
 # Dung:
 #   ./deploy.sh                     # pull + sync + kiem + reload  (an toan)
 #   ./deploy.sh --no-reload         # deploy nhung khong reload
+#   ./deploy.sh --force             # chay het ca khi code + override khong doi
 #   ./deploy.sh --fleet             # + xoa moi fl:dyn:*
 #   ./deploy.sh --goodbot ten [...] # + xoa goodbot:dns|asn|ptr_only:<ten>
 #   ./deploy.sh --crawler           # + go an cho IP co PTR crawler chinh chu
@@ -39,6 +40,7 @@ DO_RELOAD=1
 DO_REDIS_AUTH=0
 DO_FLEET=0
 DO_CRAWLER=0
+DO_FORCE=0
 GOODBOT_NAMES=()
 
 # Thu muc tam RIENG, quyen 700, KHONG dung ten co dinh trong /tmp.
@@ -70,6 +72,7 @@ while [ $# -gt 0 ]; do
         --enable-redis-auth) DO_REDIS_AUTH=1; shift ;;
         --fleet)     DO_FLEET=1;  shift ;;
         --crawler)   DO_CRAWLER=1; shift ;;
+        --force)     DO_FORCE=1;  shift ;;
         --goodbot)   shift
                      while [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; do
                          GOODBOT_NAMES+=("$1"); shift
@@ -83,8 +86,76 @@ echo "=== START DEPLOY ==="
 cd "$REPO_DIR"
 
 echo "[1] Pull latest code..."
+# File tracked bi sua tay tren server lam `git pull` tu choi. Hai ca:
+#   - thay doi DA CO san tren upstream (vd. dat tay ja3_cipher="on" truoc khi
+#     repo doi mac dinh): moi dong them/bo cuc bo deu da co trong thay doi
+#     cua upstream => bo ban cuc bo, sao luu truoc.
+#   - thay doi RIENG cua may: KHONG tu bo. Dung lai, chi cach chuyen sang
+#     /etc/antibot/config.local.lua (ngoai git, xem cuoi core/config.lua).
+git fetch origin main
+_dirty=$(git diff --name-only HEAD)
+if [ -n "$_dirty" ]; then
+    _bk="/root/antibot-local-backup/$(date +%Y%m%d-%H%M%S)"
+    _keep=0
+    while IFS= read -r _f; do
+        [ -n "$_f" ] || continue
+        mkdir -p "$_bk/$(dirname "$_f")"
+        cp -p "$_f" "$_bk/$_f" 2>/dev/null || :
+        git diff HEAD -- "$_f" > "$_bk/$_f.diff"
+        git show "HEAD:$_f" > "$TMPD/base" 2>/dev/null || : > "$TMPD/base"
+        git show "origin/main:$_f" > "$TMPD/theirs" 2>/dev/null || : > "$TMPD/theirs"
+        # "Da co tren upstream" = moi dong may nay THEM/BO (so voi HEAD) cung
+        # la dong upstream da THEM/BO, tinh theo so lan xuat hien. Khong dung
+        # `git merge-file`: hai hunk sat nhau (upstream chen dong ngay tren dong
+        # may da sua) bi coi la xung dot du noi dung trung nhau.
+        if awk '{ f = (FILENAME == ARGV[1]) ? 1 : (FILENAME == ARGV[2]) ? 2 : 3
+                  c[f, $0]++; k[$0] = 1 }
+                END { for (l in k) {
+                        dl = c[2, l] - c[1, l]; dt = c[3, l] - c[1, l]
+                        if (dl == 0) continue
+                        if (dl * dt <= 0 || (dl > 0 && dl > dt) || (dl < 0 && dl < dt)) bad = 1
+                      }
+                      exit bad }' "$TMPD/base" "$_f" "$TMPD/theirs"; then
+            git checkout -- "$_f"
+            echo "    $_f: thay doi cuc bo da co tren upstream -> bo (sao luu: $_bk)"
+        else
+            _keep=1
+            echo "    *** $_f: co thay doi RIENG cua may nay:"
+            sed 's/^/        /' "$_bk/$_f.diff"
+        fi
+    done <<< "$_dirty"
+    if [ "$_keep" = 1 ]; then
+        echo "HUY: con thay doi rieng chua dua ra khoi git (sao luu: $_bk)."
+        echo "     Gia tri rieng cua config.lua -> /etc/antibot/config.local.lua, vd:"
+        echo "         return { tls = { ja3_cipher = \"probe\" } }"
+        echo "     roi: git checkout -- <file> && chay lai deploy.sh"
+        exit 1
+    fi
+fi
 git pull origin main
 echo "    commit: $(git rev-parse --short HEAD) $(git log -1 --format=%s)"
+
+# Khong co gi moi thi dung o day. Dau `.last_ok_deploy` chi duoc ghi o CUOI
+# script, sau reload va moi buoc sau do deu qua, va bi XOA ngay khi mot lan chay
+# that bat dau — nen lan deploy hong (nginx -t loi, rollback...) khong de lai
+# dau, lan chay lai van chay het. KHONG dung `VERSION`: file do ghi o [4], TRUOC
+# nginx -t. Doi `/etc/antibot/config.local.lua` cung tinh la co thay doi.
+# Co bat ky tham so nao (--fleet, --no-reload...) thi luon chay het.
+LAST_OK="/etc/antibot/.last_ok_deploy"
+if [ -f /etc/antibot/config.local.lua ]; then
+    _local_sum=$(sha256sum /etc/antibot/config.local.lua | cut -d' ' -f1)
+else
+    _local_sum=none
+fi
+DEPLOY_STAMP="sha=$(git rev-parse HEAD) local=$_local_sum"
+if [ "$DO_FORCE" = 0 ] && [ "$DO_RELOAD" = 1 ] && [ "$DO_REDIS_AUTH" = 0 ] \
+   && [ "$DO_FLEET" = 0 ] && [ "$DO_CRAWLER" = 0 ] && [ ${#GOODBOT_NAMES[@]} -eq 0 ] \
+   && [ "$(cat "$LAST_OK" 2>/dev/null || :)" = "$DEPLOY_STAMP" ]; then
+    echo "=== DA MOI NHAT: commit $(git rev-parse --short HEAD) + config.local.lua da deploy thanh cong, khong co gi de lam ==="
+    echo "    Muon chay lai het (sua tay nginx.conf, reload...): ./deploy.sh --force"
+    exit 0
+fi
+rm -f "$LAST_OK"
 
 # Kiem cu phap TREN NGUON, truoc khi cham vao cay dang chay.
 # May dev khong co Lua nen day la lan kiem cu phap DAU TIEN cua moi thay doi.
@@ -292,6 +363,28 @@ if ! _actor_preflight=$(
     exit 1
 fi
 echo "    $_actor_preflight"
+
+# [3d] Override rieng cua may (ngoai git, ngoai rsync). Nap config.lua NGUON
+# voi chinh file do: loi cu phap / khoa la / sai kieu => HUY truoc rsync, vi
+# worker se am tham bo qua phan loi va chay voi mac dinh.
+_local_cfg=/etc/antibot/config.local.lua
+if [ -e "$_local_cfg" ]; then
+    echo "[3d] Override rieng: $_local_cfg"
+    sed 's/^/    | /' "$_local_cfg"
+    if ! _lc_out=$(ANTIBOT_CONFIG_LOCAL="$_local_cfg" "$RESTY" -e "
+        local cfg = dofile('${SOURCE_DIR}core/config.lua')
+        local errs = cfg.local_override_errors or {}
+        for _, e in ipairs(errs) do print('LOI: ' .. e) end
+        local loaded = cfg.local_override == os.getenv('ANTIBOT_CONFIG_LOCAL')
+        if not loaded and #errs == 0 then print('LOI: file khong duoc nap') end
+        if #errs > 0 or not loaded then os.exit(1) end
+    " 2>/dev/null); then
+        echo "$_lc_out" | sed 's/^/    /'
+        echo "HUY: $_local_cfg khong hop le. KHONG deploy."
+        exit 1
+    fi
+    echo "    hop le"
+fi
 
 echo "[4] Sync core folder..."
 source "$REPO_DIR/nginx/deploy_transaction.sh"
@@ -785,6 +878,19 @@ if [ -e "$_secrets_json" ]; then
     else
         echo "    *** thieu runuser; da chuan hoa mode nhung khong impersonate worker ***"
     fi
+fi
+# config.local.lua: worker khong doc duoc thi `io.open` tra nil va config.lua
+# AM THAM ve mac dinh — nen chuan hoa va kiem bang chinh user worker.
+if [ -e "$_local_cfg" ]; then
+    chown "root:$NGX_USER" "${_local_cfg%/*}" "$_local_cfg" 2>/dev/null || :
+    chmod 0750 "${_local_cfg%/*}" 2>/dev/null || :
+    chmod 0640 "$_local_cfg" 2>/dev/null || :
+    if command -v runuser >/dev/null 2>&1 \
+       && ! runuser -u "$NGX_USER" -- test -r "$_local_cfg"; then
+        echo "HUY: worker $NGX_USER khong doc duoc $_local_cfg. KHONG reload."
+        exit 1
+    fi
+    echo "    config.local.lua: $(stat -c '%a %U:%G' "$_local_cfg") worker_readable=yes"
 fi
 # `redis.pass`: phai KHONG world-readable, nhung PHAI de worker doc duoc.
 _pw=/etc/antibot/redis.pass
@@ -1665,6 +1771,10 @@ if [ $DO_CRAWLER -eq 1 ]; then
         done
 fi
 
+if [ "$DO_RELOAD" = 1 ]; then
+    mkdir -p /etc/antibot
+    echo "$DEPLOY_STAMP" > "$LAST_OK"
+fi
 echo "=== DEPLOY DONE ==="
 
 # ---------------------------------------------------------------------------
