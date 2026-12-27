@@ -131,6 +131,10 @@ _M.thresholds = {
     block     = 80,
 }
 
+-- Candidate is logged as ubcwould=1. Only an explicit enforce setting
+-- changes allow/monitor to challenge; shadow is safe for shared deployment.
+_M.unknown_browser_contradiction = { mode = "shadow" }
+
 -- ── THANG BA NẤC CHO CIPHER LIST CỦA JA3 ────────────────────────────────
 --
 -- `ngx.ssl.clienthello.get_client_hello_ciphers()` CÓ trên cả 5 máy (đo

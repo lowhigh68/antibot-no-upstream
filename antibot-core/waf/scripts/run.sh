@@ -192,6 +192,7 @@ lua_suite "$RESTY" "${ANTIBOT_SRC}admin/tests/proxy_admin_test.lua" || rc=1
 
 echo "-- canonical decision ledger contract --------------------"
 lua_suite "$RESTY" "${ANTIBOT_SRC}tests/decision_contract.lua" || rc=1
+lua_suite "$RESTY" "${ANTIBOT_SRC}tests/unknown_browser_contradiction_contract.lua" || rc=1
 
 echo "-- compiled policy schema/precedence contract ------------"
 lua_suite "$RESTY" "${ANTIBOT_SRC}tests/policy_contract.lua" || rc=1

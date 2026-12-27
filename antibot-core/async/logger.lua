@@ -1488,6 +1488,7 @@ function _M.run(ctx)
         circuit_str
     )
     line = line .. endpoint_str .. automation_str
+        .. " ubcwould=" .. (ctx.unknown_browser_contradiction_would == true and "1" or "0")
         .. " bhv=" .. tostring(ctx.behavior_score or "-")
         .. " uaf=" .. tostring(ctx.ua_flag or "-")
         .. " anv=" .. tostring(ctx.anomaly_score or "-")

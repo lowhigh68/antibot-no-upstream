@@ -25,6 +25,8 @@ package.loaded["antibot.core.ua_shape"] =
     assert(loadfile(src .. "core/ua_shape.lua"))()
 package.loaded["antibot.core.goodbot_registry"] =
     assert(loadfile(src .. "core/goodbot_registry.lua"))()
+package.loaded["antibot.core.unknown_browser_contradiction"] =
+    assert(loadfile(src .. "core/unknown_browser_contradiction.lua"))()
 
 -- 1. Root and access share one verified-human cookie resolver. A crawler UA
 -- is rejected before Redis even when it carries a valid human cookie.
@@ -308,6 +310,7 @@ do
 
     package.loaded["antibot.core.config"] = {
         thresholds = { monitor = 25, challenge = 55, block = 80 },
+        unknown_browser_contradiction = { mode = "enforce" },
         trust = {
             session_flag_max = 0.5, session_min = 10,
             session_active_min = 3, score_multiplier = 0.7,
@@ -346,6 +349,37 @@ do
         header = {}, say = function() end, exit = function() end,
     }
     local engine = assert(loadfile(src .. "enforcement/decision/engine.lua"))()
+
+    -- The contradiction floor must run BEFORE established monitor caps.
+    ngx.var.scheme, ngx.var.request_method = "https", "GET"
+    local function contradiction_candidate(extra)
+        local c = {
+            score = 80, score_multiplier = 0.5, req_class = "unknown",
+            device_sec_fetch_expected = true, session_richness_own = 0,
+            session_cookie_known = false, ip = "203.0.113.201",
+            operator_network_name = "no-cap", operator_network_mode = "none",
+            req = { host = "example.test", uri = "/", method = "GET",
+                    sec_fetch_mode = "", sec_fetch_site = "", sec_fetch_dest = "" },
+        }
+        for k, v in pairs(extra or {}) do c[k] = v end
+        return c
+    end
+    local plain = contradiction_candidate()
+    eq(engine.run(plain), "challenge", "unknown contradiction raises challenge")
+    eq(plain.action_reason, "unknown_browser_contradiction",
+       "unknown contradiction records its reason")
+    local uptime = contradiction_candidate({
+        operator_network_name = "uptime", operator_network_mode = "ipcap",
+    })
+    eq(engine.run(uptime), "monitor", "monitor-IP cap survives contradiction")
+    eq(uptime.action_reason, "monitor_ip_cap", "monitor-IP cap retains reason")
+    local self_request = contradiction_candidate({ self_request = true })
+    eq(engine.run(self_request), "monitor", "self-traffic cap survives contradiction")
+    eq(self_request.action_reason, "self_traffic_score_cap",
+       "self-traffic cap retains reason")
+    local dns_degraded = contradiction_candidate({ good_bot_shared_asn_degraded = true })
+    eq(engine.run(dns_degraded), "monitor", "DNS-degraded cap survives contradiction")
+    ngx.var.scheme, ngx.var.request_method = nil, nil
 
     -- Weak claimed bots are measured per host+bot, but shadow mode must not
     -- change the verdict.  A Facebook claim on host A must not consume host B's

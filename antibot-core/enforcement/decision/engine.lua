@@ -6,6 +6,7 @@ local automation_guard = require "antibot.l7.automation_guard"
 local operator_network = require "antibot.core.operator_network"
 local decision = require "antibot.core.decision"
 local state_scope = require "antibot.core.state_scope"
+local unknown_browser_contradiction = require "antibot.core.unknown_browser_contradiction"
 
 -- ============================================================
 -- Good-bot expensive-request throttle (Hybrid scoring)
@@ -773,6 +774,28 @@ function _M.run(ctx)
         if action ~= "block" and action ~= "challenge" then
             action            = "challenge"
             ctx.action_reason = "ip_farm_suspect"
+        end
+    end
+
+    -- Raise only the uncapped score verdict. Later trust/operator/self-traffic
+    -- caps remain authoritative; this is not a direct-request verdict.
+    local ubc_mode = (cfg.unknown_browser_contradiction or {}).mode or "shadow"
+    if ubc_mode ~= "off" then
+        local req = ctx.req or {}
+        local has_sec_fetch = (req.sec_fetch_mode or "") ~= ""
+            or (req.sec_fetch_site or "") ~= ""
+            or (req.sec_fetch_dest or "") ~= ""
+        if unknown_browser_contradiction.matches(ctx, {
+            scheme = ngx.var.scheme,
+            method = ngx.var.request_method,
+            sec_fetch = has_sec_fetch,
+            action = action,
+        }) then
+            ctx.unknown_browser_contradiction_would = true
+            if ubc_mode == "enforce" then
+                action = "challenge"
+                ctx.action_reason = "unknown_browser_contradiction"
+            end
         end
     end
 
