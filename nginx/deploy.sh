@@ -61,6 +61,9 @@ deploy_finish() {
         fi
         echo "Restored previous Lua tree and nginx.conf; no new reload issued."
     fi
+    if [ "$result" != 0 ] && [ -n "${DEPLOY_LOG:-}" ]; then
+        echo "DEPLOY HONG (rc=$result). Log day du: $DEPLOY_LOG"
+    fi
     rm -rf "$TMPD"
     return "$result"
 }
@@ -81,7 +84,24 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-echo "=== START DEPLOY ==="
+# Ghi TOAN BO output (stdout+stderr) cua moi lan chay vao mot file rieng.
+# Ly do: lan deploy hong 01-01-2027 chay lai thi qua, khong doi code, va dong
+# loi chi con tren man hinh terminal -> khong ai tim duoc nguyen nhan.
+# `exec > >(tee)` chu khong `| tee` ngoai: ma thoat cua deploy giu nguyen, va
+# chay duoc ca khi goi qua `bash <(git show origin/main:nginx/deploy.sh)`.
+# Thu muc rieng duoi /var/log (chi root ghi duoc), KHONG dung /var/log/antibot
+# (nginx ghi duoc) va tu choi symlink. Giu 30 file moi nhat. Khong tao duoc
+# thu muc (khong phai root) thi chay tiep, khong ghi log.
+DEPLOY_LOG=""
+DEPLOY_LOG_DIR=/var/log/antibot-deploy
+if [ ! -L "$DEPLOY_LOG_DIR" ] && install -d -m 700 "$DEPLOY_LOG_DIR" 2>/dev/null; then
+    DEPLOY_LOG="$DEPLOY_LOG_DIR/deploy-$(date +%Y%m%d-%H%M%S)-$$.log"
+    : > "$DEPLOY_LOG"   # tao truoc buoc don: tee tao file bat dong bo
+    exec > >(tee -a "$DEPLOY_LOG") 2>&1
+    ls -1t "$DEPLOY_LOG_DIR"/deploy-*.log 2>/dev/null | tail -n +31 | xargs -r rm -f --
+fi
+
+echo "=== START DEPLOY === (log: ${DEPLOY_LOG:-khong ghi})"
 
 cd "$REPO_DIR"
 
