@@ -136,6 +136,20 @@ _M.thresholds = {
 -- ubcbase=1 retains the pre-version cohort; ubcver explains the version gate.
 _M.unknown_browser_contradiction = { mode = "enforce" }
 
+-- Hoc dan bot theo JA3 day du (detection/fleet_fingerprint.lua). shadow = chi
+-- ghi cot ffp*; enforce = nang allow/monitor len challenge. HET HAN 15-01-2027,
+-- dieu kien bac bo/dat ghi o dau module. min_ips la so IP khac nhau trong gio
+-- hien tai + gio truoc; chot nguong tu cot ffpn= chu khong doan truoc.
+_M.fleet_fingerprint = {
+    mode               = "shadow",
+    period             = 60,
+    min_ips            = 100,
+    candidate_min_hits = 20,
+    max_candidates     = 300,
+    min_domain_humans  = 20,
+    human_ttl          = 604800,
+}
+
 -- ── THANG BA NẤC CHO CIPHER LIST CỦA JA3 ────────────────────────────────
 --
 -- `ngx.ssl.clienthello.get_client_hello_ciphers()` CÓ trên cả 5 máy (đo

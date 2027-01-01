@@ -27,6 +27,9 @@ package.loaded["antibot.core.goodbot_registry"] =
     assert(loadfile(src .. "core/goodbot_registry.lua"))()
 package.loaded["antibot.core.unknown_browser_contradiction"] =
     assert(loadfile(src .. "core/unknown_browser_contradiction.lua"))()
+-- Hanh vi rieng cua no co tests/fleet_fingerprint_contract.lua.
+package.loaded["antibot.detection.fleet_fingerprint"] =
+    { decide = function() return false end }
 
 -- 1. Root and access share one verified-human cookie resolver. A crawler UA
 -- is rejected before Redis even when it carries a valid human cookie.
@@ -381,6 +384,31 @@ do
        "self-traffic cap retains reason")
     local dns_degraded = contradiction_candidate({ good_bot_shared_asn_degraded = true })
     eq(engine.run(dns_degraded), "monitor", "DNS-degraded cap survives contradiction")
+
+    -- fleet_fingerprint: shadow KHONG doi action; enforce nang len challenge;
+    -- cap phia sau (operator monitor-IP) van ha xuong duoc.
+    local ffp = package.loaded["antibot.detection.fleet_fingerprint"]
+    local ffp_mode = "shadow"
+    ffp.decide = function(ctx, action)
+        ctx.ffp_mode = ffp_mode
+        ctx.ffp_would = (action == "allow" or action == "monitor")
+        return ctx.ffp_would
+    end
+    local function quiet(extra)
+        local e = { score = 5, req_class = "navigation" }
+        for k, v in pairs(extra or {}) do e[k] = v end
+        return contradiction_candidate(e)
+    end
+    local sh = quiet()
+    eq(engine.run(sh), "allow", "ffp shadow leaves action unchanged")
+    eq(sh.ffp_would, true, "ffp shadow still records would")
+    ffp_mode = "enforce"
+    local en = quiet()
+    eq(engine.run(en), "challenge", "ffp enforce raises to challenge")
+    eq(en.action_reason, "fleet_fingerprint", "ffp enforce records reason")
+    local capped = quiet({ operator_network_name = "uptime", operator_network_mode = "ipcap" })
+    eq(engine.run(capped), "monitor", "monitor-IP cap survives ffp enforce")
+    ffp.decide = function() return false end
     local classifier = assert(loadfile(src .. "core/fingerprint/device_classifier.lua"))()
     for _, version in ipairs({"48.0.2564.116", "51.0.2704.103", "62.0.3202.94", "unknown", "131.0.0.0"}) do
         local c = contradiction_candidate()

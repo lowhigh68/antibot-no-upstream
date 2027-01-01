@@ -7,6 +7,7 @@ local operator_network = require "antibot.core.operator_network"
 local decision = require "antibot.core.decision"
 local state_scope = require "antibot.core.state_scope"
 local unknown_browser_contradiction = require "antibot.core.unknown_browser_contradiction"
+local fleet_fingerprint = require "antibot.detection.fleet_fingerprint"
 
 -- ============================================================
 -- Good-bot expensive-request throttle (Hybrid scoring)
@@ -803,6 +804,13 @@ function _M.run(ctx)
                 ctx.action_reason = "unknown_browser_contradiction"
             end
         end
+    end
+
+    -- Dan bot hoc theo JA3 (shadow mac dinh). Chi nang allow/monitor; trust cap
+    -- ngay duoi van co quyen ha xuong.
+    if fleet_fingerprint.decide(ctx, action) and ctx.ffp_mode == "enforce" then
+        action = "challenge"
+        ctx.action_reason = "fleet_fingerprint"
     end
 
     -- Trust cap

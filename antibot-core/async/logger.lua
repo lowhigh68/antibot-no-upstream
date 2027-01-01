@@ -1492,6 +1492,15 @@ function _M.run(ctx)
         .. " ubcbase=" .. (ctx.unknown_browser_contradiction_version ~= nil and "1" or "0")
         .. " ubcver=" .. tostring(ctx.unknown_browser_contradiction_version or "-")
         .. " ubcmode=" .. tostring(ctx.unknown_browser_contradiction_mode or "-")
+        -- ffp: `-` = khong co JA3 day du / khong danh gia, `0` = JA3 chua la
+        -- ung vien, `c` = ung vien chua danh dau, `f` = da danh dau dan bot.
+        -- ffpn/ffph = so IP / so dong nguoi that ma analyzer dem duoc.
+        .. " ffp=" .. tostring(ctx.ffp_state or "-")
+        .. " ffpn=" .. tostring(ctx.ffp_ips or "-")
+        .. " ffph=" .. tostring(ctx.ffp_h or "-")
+        .. " ffpage=" .. tostring(ctx.ffp_age or "-")
+        .. " ffpwould=" .. (ctx.ffp_would == true and "1" or "0")
+        .. " ffpmode=" .. tostring(ctx.ffp_mode or "-")
         .. " bhv=" .. tostring(ctx.behavior_score or "-")
         .. " uaf=" .. tostring(ctx.ua_flag or "-")
         .. " anv=" .. tostring(ctx.anomaly_score or "-")

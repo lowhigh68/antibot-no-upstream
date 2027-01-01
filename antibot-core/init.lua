@@ -37,6 +37,7 @@ local enforcement_layer  = require "antibot.enforcement"
 local risk_update        = require "antibot.async.risk_update"
 local intel_reporter     = require "antibot.async.intel_reporter"
 local logger             = require "antibot.async.logger"
+local fleet_fingerprint  = require "antibot.detection.fleet_fingerprint"
 local waf_layer          = require "antibot.waf"
 local waf_logger         = require "antibot.async.waf_logger"
 local verified_human     = require "antibot.core.access.verified_human"
@@ -457,6 +458,10 @@ function _M.log()
     -- cham Redis qua `ngx.timer.at` vi cosocket bi CAM o day.
     cookie_registry.learn(ctx)
 
+    -- Hoc dan theo JA3: dien cot ffp* cho dong log (doc shm, hop le o log
+    -- phase) va hen timer ghi Redis. PHAI truoc logger.run.
+    fleet_fingerprint.observe(ctx)
+
     decision_ledger.finalize_upstream(ctx, ngx.var.upstream_status)
     logger.run(ctx)
     -- run_log TRƯỚC waf_logger: nó điền `ctx.waf_target_exists` mà waf.log đọc,
@@ -597,6 +602,10 @@ function _M.init_worker()
             local ok2 = pcall(fleet.start_timer)
             if not ok2 then
                 ngx.log(ngx.ERR, "[fleet.timer] start failed")
+            end
+            local ok3 = pcall(fleet_fingerprint.start_timer)
+            if not ok3 then
+                ngx.log(ngx.ERR, "[ffp] timer start failed")
             end
         end)
         if not ok_fl then

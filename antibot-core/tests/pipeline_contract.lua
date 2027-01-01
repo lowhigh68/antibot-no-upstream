@@ -292,6 +292,10 @@ package.loaded["antibot.async.intel_reporter"] = {
     report = function() counts.intel_reports = counts.intel_reports + 1 end,
 }
 package.loaded["antibot.async.logger"] = { run = function() event("logger") end }
+package.loaded["antibot.detection.fleet_fingerprint"] = {
+    observe = function() event("ffp.observe") end,
+    start_timer = function() end,
+}
 package.loaded["antibot.async.waf_logger"] = {
     run = function() event("waf.logger") end,
     run_body = function() event("waf.bodylog") end,
