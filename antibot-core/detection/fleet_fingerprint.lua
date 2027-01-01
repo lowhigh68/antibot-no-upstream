@@ -48,11 +48,16 @@ local pool = require "antibot.core.redis_pool"
 -- analyzer (worker 0) ghi. Khong cham Redis tren duong request.
 --
 -- SHADOW: chi ghi cot log ffp=/ffpn=/ffph=/ffpage=/ffpwould=/ffpmode=.
--- HET HAN 15-01-2027, dem tu ban sua bang chung (01-01-2027). Bac bo neu co BAT
--- KY dong `ffp=f` mang `reason=verified_human` hoac `ckn=true` (JA3 da danh dau
--- ma co nguoi that), quet MOI log tu moc deploy chu khong phai mot mau tail.
--- Dat khi ffpwould=1 phu >=90% dong navigation GET cua dan e69402 va ffpage
--- dong dau tien <600s. Het han khong dat => go tinh toan, giu cot.
+-- HET HAN = moc deploy ban sua bang chung (b85fd52) + 48 GIO, doc lan 1 o +24h.
+-- 48h du cho phep bac bo: tri nho phu quyet (human_ttl 7 ngay) moi tich 48h nen
+-- module gan co NHIEU hon luc chay lau => phep thu FP gat hon, khong long hon.
+-- Gioi han that la CO MAU (nguoi ghe thua hon 48h khong vao mau) => doc tren
+-- moi may da deploy, kem so dong nguoi that tren JA3 ung vien (ffp=c).
+-- Bac bo neu co BAT KY dong `ffp=f` mang `reason=verified_human` hoac
+-- `ckn=true`, quet MOI log tu moc deploy (loc theo ts=) chu khong phai mau tail.
+-- Dat khi BAC BO=0 tren moi may, co mau nguoi that tren JA3 ung vien (nguong
+-- chot tu so o lan doc +24h), va ffpwould=1 phu >=90% dong navigation/unknown
+-- GET cua dan e69402. Het han khong dat => go tinh toan, giu cot.
 
 local HOUR = 3600
 local DAY  = 86400

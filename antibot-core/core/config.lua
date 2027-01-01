@@ -137,7 +137,7 @@ _M.thresholds = {
 _M.unknown_browser_contradiction = { mode = "enforce" }
 
 -- Hoc dan bot theo JA3 day du (detection/fleet_fingerprint.lua). shadow = chi
--- ghi cot ffp*; enforce = nang allow/monitor len challenge. HET HAN 15-01-2027,
+-- ghi cot ffp*; enforce = nang allow/monitor len challenge. HET HAN deploy+48h,
 -- dieu kien bac bo/dat ghi o dau module. min_ips la so IP khac nhau trong gio
 -- hien tai + gio truoc; chot nguong tu cot ffpn= chu khong doan truoc.
 _M.fleet_fingerprint = {
