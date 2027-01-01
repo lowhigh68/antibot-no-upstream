@@ -36,7 +36,12 @@ function R:sunion(...)
     end
     return out
 end
-function R:zincrby(k, n, m) DB[k] = DB[k] or {z = {}}; DB[k].z[m] = (DB[k].z[m] or 0) + n; return DB[k].z[m] end
+function R:zincrby(k, n, m) DB[k] = DB[k] or {z = {}}; DB[k].z[m] = (DB[k].z[m] or 0) + n; return tostring(DB[k].z[m]) end
+function R:zscore(k, m)
+    local s = DB[k] and DB[k].z and DB[k].z[m]
+    if s == nil then return ngx.null end
+    return tostring(s)
+end
 function R:zrevrange(k, a, b)
     local z = DB[k] and DB[k].z or {}
     local arr = {}
@@ -60,7 +65,7 @@ function pool.pipeline(fn)
     return results
 end
 
--- ── shm gia + dong ho + timer dong bo ───────────────────────────────────
+-- ── shm gia + dong ho + timer dong bo + ngx.var ─────────────────────────
 local SHM = {}
 local shm = {
     get = function(_, k) return SHM[k] end,
@@ -70,6 +75,17 @@ ngx.shared = {antibot_cache = shm}
 local NOW = 1800000000
 ngx.time = function() return NOW end
 ngx.timer.at = function(_, fn, ...) fn(false, ...); return true end
+local VAR = {server_name = "thb.vn"}
+ngx.var = VAR
+
+-- JA3 gia cho capture(): ja3.run ghi vao bang tam no duoc dua.
+local JA3RUN = {n = 0, out = nil}
+package.loaded["antibot.transport.tls.ja3"] = {
+    run = function(s)
+        JA3RUN.n = JA3RUN.n + 1
+        for k, v in pairs(JA3RUN.out or {}) do s[k] = v end
+    end,
+}
 
 local cfg = {fleet_fingerprint = {mode = "shadow", period = 60, min_ips = 100,
     candidate_min_hits = 20, max_candidates = 300, min_domain_humans = 20,
@@ -79,24 +95,34 @@ package.loaded["antibot.core.redis_pool"] = pool
 local ffp = assert(loadfile(src .. "detection/fleet_fingerprint.lua"))()
 
 local function req(t)
-    local c = {ja3_partial = false, req = {host = t.host or "thb.vn"},
+    local c = {ja3_partial = false, req = {method = "GET", host = "thb.vn"},
         session_richness_own = 0, req_class = "navigation"}
     for k, v in pairs(t) do c[k] = v end
-    c.host = nil
     return c
 end
-local function feed(ja3, n, host, ip_prefix, human)
+local function obs(c, vhost)
+    VAR.server_name = vhost or "thb.vn"
+    ffp.observe(c)
+    VAR.server_name = "thb.vn"
+end
+local function feed(ja3, n, host, ip_prefix, extra)
     for i = 1, n do
-        ffp.observe(req({ja3 = ja3, host = host, ip = (ip_prefix or "10.1.") .. math.floor(i / 250) .. "." .. (i % 250),
-            session_richness_own = human and 0.5 or 0}))
+        local t = {ja3 = ja3, ip = (ip_prefix or "10.1.") .. math.floor(i / 250) .. "." .. (i % 250)}
+        for k, v in pairs(extra or {}) do t[k] = v end
+        obs(req(t), host)
     end
 end
 local function humans(host, n)
     for i = 1, n do
-        ffp.observe(req({ja3 = "H" .. host .. i, host = host, ip = "20.0.0." .. i, session_richness_own = 0.8}))
+        obs(req({ja3 = "H" .. host .. i, ip = "20.0.0." .. i, session_cookie_known = true}), host)
     end
 end
 local function state(ja3) return (SHM["ffp:s:" .. ja3] or "-"):sub(1, 1) end
+local function count_keys(prefix)
+    local n = 0
+    for k in pairs(DB) do if k:sub(1, #prefix) == prefix then n = n + 1 end end
+    return n
+end
 
 -- 1. Dan bot: 150 IP, 1 JA3, 0 nguoi that, site CO nguoi that -> danh dau.
 reset(); SHM = {}
@@ -106,7 +132,8 @@ ffp.analyze()
 check("fleet flagged", state("BOT"), "f")
 local c = req({ja3 = "BOT", ip = "45.9.9.9"})
 check("decide would", ffp.decide(c, "allow"), true)
-check("lookup ips", c.ffp_ips, 150)
+-- 19 dong dau (truoc nguong ung vien) khong ghi IP: 150 - 19.
+check("lookup ips counts only after candidate threshold", c.ffp_ips, 131)
 check("lookup h", c.ffp_h, 0)
 check("shadow mode", c.ffp_mode, "shadow")
 
@@ -117,27 +144,39 @@ check("age preserved", c2.ffp_age, 30)
 
 -- 3. Cong cua decide: moi cong loai mot nhom co quyen duoc tha.
 for name, change in pairs({
-    rich = {session_richness_own = 0.5}, rown_nil = {session_richness_own = false},
     known = {session_cookie_known = true}, resource = {req_class = "resource"},
     api = {req_class = "api_callback"}, verified = {verified = true},
     whitelisted = {whitelisted = true}, goodbot = {good_bot_claimed = true},
     s25 = {bot_identity_tier = "S2.5"}, proxy = {behind_proxy = true},
     aggregate = {ip_is_aggregate = true},
+    head = {req = {method = "HEAD"}}, post = {req = {method = "POST"}},
+    nomethod = {req = {}}, noreq = {req = false},
 }) do
     local t = {ja3 = "BOT", ip = "45.9.9.7"}
     for k, v in pairs(change) do t[k] = v end
-    check("gate " .. name, ffp.decide(req(t), "allow"), false)
+    local cc = req(t)
+    if cc.req == false then cc.req = nil end
+    check("gate " .. name, ffp.decide(cc, "allow"), false)
 end
 check("gate challenge", ffp.decide(req({ja3 = "BOT", ip = "45.1.1.1"}), "challenge"), false)
 check("gate monitor ok", ffp.decide(req({ja3 = "BOT", ip = "45.1.1.1"}), "monitor"), true)
 check("gate partial", ffp.decide(req({ja3 = "BOT", ip = "45.1.1.1", ja3_partial = true}), "allow"), false)
+-- Cookie rac (rown>0, ckn khong phai true) KHONG mien tung request.
+check("junk cookie does not exempt", ffp.decide(req({ja3 = "BOT", ip = "45.1.1.2",
+    session_richness_own = 0.5, session_cookie_known = false}), "allow"), true)
 
 -- 4. JA3 dung chung co nguoi that (Firefox/Safari, middlebox) -> KHONG danh dau.
 feed("FF", 150, "thb.vn", "46.")
-ffp.observe(req({ja3 = "FF", ip = "46.200.0.1", session_richness_own = 0.5}))
+obs(req({ja3 = "FF", ip = "46.200.0.1", session_cookie_known = true}))
 ffp.analyze()
 check("shared ja3 with human", state("FF"), "c")
-check("human promoted 7d", tonumber(DB["ffp:h:FF"]) ~= nil and tonumber(DB["ffp:h:FF"]) >= 1, true)
+check("human promoted 7d", tonumber(DB["ffp:hv:FF"]) ~= nil and tonumber(DB["ffp:hv:FF"]) >= 1, true)
+
+-- 4b. Cookie rac tren MOI dong cua dan KHONG phu quyet ca JA3.
+feed("JUNK", 150, "thb.vn", "53.", {session_richness_own = 0.5})
+ffp.analyze()
+check("junk cookie does not veto ja3", state("JUNK"), "f")
+check("junk cookie adds no domain humans", DB["ffp:dh:thb.vn:" .. math.floor(NOW / 86400)], 30 + 1)
 
 -- 5. Duoi min_ips -> ung vien, khong danh dau.
 feed("SMALL", 50, "thb.vn", "47.")
@@ -150,9 +189,8 @@ ffp.analyze()
 check("domain without humans", state("BOT2"), "c")
 
 -- 7. Phu quyet 7 ngay: sang gio moi (khoa theo gio cu khong con duoc doc),
---    FF khong co nguoi that trong 2h gan nhat nhung ffp:h:FF van con -> khong danh dau.
+--    FF khong co nguoi that trong 2h gan nhat nhung ffp:hv:FF van con -> khong danh dau.
 NOW = NOW + 3 * 3600
-humans("thb.vn", 0)
 feed("FF", 150, "thb.vn", "49.")
 ffp.analyze()
 check("7d veto survives hour roll", state("FF"), "c")
@@ -161,9 +199,19 @@ check("7d veto survives hour roll", state("FF"), "c")
 feed("BOT3", 150, "thb.vn", "50.")
 ffp.analyze()
 check("bot3 flagged", state("BOT3"), "f")
-ffp.observe(req({ja3 = "BOT3", ip = "50.9.9.9", session_richness_own = 0.5}))
+obs(req({ja3 = "BOT3", ip = "50.9.9.9", session_cookie_known = true}))
 ffp.analyze()
 check("human unflags", state("BOT3"), "c")
+
+-- 8b. Nguoi that tren lane verified: khong co ctx.ja3, chi co ctx.ffp_ja3.
+feed("BOT4", 150, "thb.vn", "54.")
+ffp.analyze()
+check("bot4 flagged", state("BOT4"), "f")
+local v = req({ja3 = nil, ja3_partial = nil, ffp_ja3 = "BOT4", ip = "54.9.9.9", verified = true})
+obs(v)
+check("verified line sees flag state", v.ffp_state, "f")
+ffp.analyze()
+check("verified human via ffp_ja3 unflags", state("BOT4"), "c")
 
 -- 9. Dong khong duoc quan sat: khong ghi gi vao Redis.
 reset(); SHM = {}
@@ -171,33 +219,76 @@ for name, change in pairs({
     whitelisted = {whitelisted = true}, goodbot_verified = {good_bot_verified = true},
     goodbot_claimed = {good_bot_claimed = true}, proxy = {behind_proxy = true},
     unproven = {ip_claim_unproven = true}, partial = {ja3_partial = true},
-    nil_partial = {ja3_partial = "x"},
+    nil_partial = {ja3_partial = "x"}, junk_no_ja3 = {ja3 = false,
+        session_richness_own = 0.9},
 }) do
     local t = {ja3 = "Z", ip = "51.0.0.1"}
-    for k, v in pairs(change) do t[k] = v end
-    local c = req(t)
+    for k, vv in pairs(change) do t[k] = vv end
+    local cc = req(t)
     -- req() dat mac dinh ja3_partial=false; ca "nil" phai xoa SAU khi dung ctx.
-    if c.ja3_partial == "x" then c.ja3_partial = nil end
-    ffp.observe(c)
+    if cc.ja3_partial == "x" then cc.ja3_partial = nil end
+    obs(cc)
 end
-local any = false
-for _ in pairs(DB) do any = true end
-check("unobservable writes nothing", any, false)
+check("unobservable writes nothing", next(DB), nil)
 
--- 10. Dong nguoi that khong co JA3 van nuoi bo dem nguoi that cua domain.
-ffp.observe(req({ja3 = nil, ja3_partial = nil, ip = "52.0.0.1", session_richness_own = 0.5}))
+-- 10. Dong nguoi that khong co JA3 van nuoi bo dem nguoi that cua vhost.
+obs(req({ja3 = nil, ja3_partial = nil, ip = "52.0.0.1", verified = true}))
 check("domain human without ja3", DB["ffp:dh:thb.vn:" .. math.floor(NOW / 86400)], 1)
 
--- 11. mode off: khong quan sat, khong danh gia, khong cot.
+-- 10b. Vhost lay tu server_name, KHONG tu Host client gui; catch-all bo qua.
+reset()
+obs(req({ja3 = nil, ja3_partial = nil, ip = "52.0.0.2", verified = true,
+    req = {method = "GET", host = "rand-xyz.evil"}}))
+check("forged Host ignored", count_keys("ffp:dh:rand-xyz"), 0)
+check("server_name used", count_keys("ffp:dh:thb.vn:"), 1)
+reset()
+obs(req({ja3 = "Q", ip = "52.0.0.3", verified = true}), "_")
+check("catch-all writes nothing", next(DB), nil)
+
+-- 10c. So khoa tang theo ung vien, khong theo ket noi: 500 JA3 Chrome (moi
+--      cai 1 dong, nua co nguoi that) -> khong khoa rieng nao theo JA3.
+reset()
+for i = 1, 500 do
+    obs(req({ja3 = "CH" .. i, ip = "55.0." .. math.floor(i / 250) .. "." .. (i % 250),
+        session_cookie_known = (i % 2 == 0)}))
+end
+check("no per-ja3 ip keys below threshold", count_keys("ffp:ip:"), 0)
+check("no per-ja3 dom keys below threshold", count_keys("ffp:dom:"), 0)
+check("no per-ja3 human keys", count_keys("ffp:hh:"), 0)
+check("one hourly human key", count_keys("ffp:hz:"), 1)
+check("one hourly activity key", count_keys("ffp:act:"), 1)
+
+-- 11. capture(): JA3 cho lane verified vao ctx.ffp_ja3, KHONG dung ctx.ja3.
+JA3RUN.n = 0; JA3RUN.out = {ja3 = "VJ", ja3_partial = false, ja3_raw = "raw", tls13_offered = true}
+local cv = {ip = "60.0.0.1", verified = true}
+ffp.capture(cv)
+check("capture sets ffp_ja3", cv.ffp_ja3, "VJ")
+check("capture leaves ctx.ja3", cv.ja3, nil)
+check("capture leaves ctx.ja3_raw", cv.ja3_raw, nil)
+check("capture leaves tls13", cv.tls13_offered, nil)
+JA3RUN.out = {ja3 = "VP", ja3_partial = true}
+local cp = {ip = "60.0.0.2"}
+ffp.capture(cp)
+check("capture ignores partial", cp.ffp_ja3, nil)
+JA3RUN.n = 0
+ffp.capture(req({ja3 = "FULL", ip = "60.0.0.3"}))
+check("capture skips when ja3 already full", JA3RUN.n, 0)
+package.loaded["antibot.transport.tls.ja3"].run = function() error("boom") end
+local ce = {ip = "60.0.0.4"}
+check("capture survives ja3 error", pcall(ffp.capture, ce), true)
+check("capture error leaves nil", ce.ffp_ja3, nil)
+
+-- 12. mode off: khong quan sat, khong danh gia, khong cot.
 cfg.fleet_fingerprint.mode = "off"
 reset()
 local off = req({ja3 = "BOT", ip = "45.1.1.1"})
-ffp.observe(off)
+obs(off)
 check("off decide", ffp.decide(off, "allow"), false)
 check("off no state", off.ffp_state, nil)
-local any2 = false
-for _ in pairs(DB) do any2 = true end
-check("off writes nothing", any2, false)
+check("off writes nothing", next(DB), nil)
+local co = {ip = "60.0.0.5"}
+ffp.capture(co)
+check("off capture nothing", co.ffp_ja3, nil)
 
 print(string.format("fleet_fingerprint_contract: %d pass, %d fail", pass, fail))
 if fail > 0 then os.exit(1) end

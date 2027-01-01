@@ -13,30 +13,46 @@ local pool = require "antibot.core.redis_pool"
 --
 -- VI SAO "nhieu IP chung mot JA3" KHONG du: Firefox va Safari khong xao thu tu
 -- extension, nguoi that cung phien ban CHUNG mot JA3. Thu phan biet la bang
--- chung nguoi that: JA3 co BAT KY dong nao mang cookie that (rown>0 hoac cookie
--- da xac minh) thi khong bao gio bi danh dau. Do 2: 33 JA3 bi nhieu dong trinh
--- duyet tu nhan van CO nguoi that (middlebox TLS) — chot nay la BAT BUOC.
+-- chung nguoi that: JA3 co BAT KY dong nguoi that nao thi khong bi danh dau.
+-- Do 2: 33 JA3 bi nhieu dong trinh duyet tu nhan van CO nguoi that (middlebox
+-- TLS) — chot nay la BAT BUOC.
+--
+-- BANG CHUNG NGUOI THAT = cookie PoW da xac minh (`verified`) HOAC cookie mang
+-- ten do CHINH host nay cap (`session_cookie_known == true`). KHONG dung
+-- `rown>0`: no chi dem byte cookie, `Cookie: a=1` la du, ma MOT dong nguoi that
+-- phu quyet CA JA3 trong 7 ngay — bot chi can gui cookie rac la thoat ca dan.
+-- `ckn=true` van gia duoc bang cach GET truoc de nhan PHPSESSID (xem
+-- core/cookie_registry.lua); `verified` thi khong (phai giai PoW).
+--
+-- Dong `verified` thoat o fast-path TRUOC tang transport nen khong co ctx.ja3.
+-- `capture()` doc JA3 rieng cho module nay vao `ctx.ffp_ja3` (khong gan
+-- ctx.ja3: principal_churn/dynamic_guard/logger doc truong do).
 --
 -- Chot thu hai: moi domain JA3 cham toi phai CO nguoi that tu JA3 khac — neu
 -- site khong co so cookie thi "0 nguoi that" khong chung minh gi.
 --
 -- GHI (log phase -> timer, cosocket bi CAM o log phase):
---   ffp:act:<gio>          ZINCRBY 1 <ja3>   tap quet cho analyzer
---   ffp:ip:<ja3>:<gio>     PFADD <ip>        so IP khac nhau
---   ffp:dom:<ja3>:<gio>    SADD <host>       domain JA3 cham toi
---   ffp:hh:<ja3>:<gio>     INCR              dong co bang chung nguoi that
---   ffp:dh:<host>:<ngay>   INCR              nguoi that tren domain (moi JA3)
---   ffp:h:<ja3>            INCRBY (7 ngay)   analyzer don tu ffp:hh cho ung vien
--- Moi khoa theo gio song 2h; ffp:h chi ghi cho UNG VIEN de khong tao mot khoa
--- 7 ngay cho moi JA3 Chrome (Chrome xao extension => JA3 gan nhu moi ket noi mot).
+--   ffp:act:<gio>          ZINCRBY 1 <ja3>   tap quet cho analyzer (MOT khoa/gio)
+--   ffp:hz:<gio>           ZINCRBY 1 <ja3>   dong nguoi that theo JA3 (MOT khoa/gio)
+--   ffp:ip:<ja3>:<gio>     PFADD <ip>        CHI khi diem act >= candidate_min_hits
+--   ffp:dom:<ja3>:<gio>    SADD <vhost>      CHI khi diem act >= candidate_min_hits
+--   ffp:dh:<vhost>:<ngay>  INCR              nguoi that tren vhost (moi JA3)
+--   ffp:hv:<ja3>           INCRBY (7 ngay)   analyzer don tu ffp:hz cho ung vien
+-- SO KHOA tang theo so UNG VIEN, khong theo so ket noi: Chrome xao extension
+-- => JA3 gan nhu moi ket noi mot, nen khoa rieng cho moi JA3 la khong bi chan.
+-- Vhost = `ngx.var.server_name` (bi chan boi cau hinh), KHONG phai header Host
+-- (client tu gui => khoa `ffp:dh:<host bia>` khong gioi han). Catch-all `_` bo.
+-- IP cua 19 dong dau truoc nguong bi bo qua => dem IP THIEU, huong an toan.
 --
 -- DOC (access phase): CHI shared dict `antibot_cache`, khoa `ffp:s:<ja3>`, do
 -- analyzer (worker 0) ghi. Khong cham Redis tren duong request.
 --
 -- SHADOW: chi ghi cot log ffp=/ffpn=/ffph=/ffpage=/ffpwould=/ffpmode=.
--- HET HAN 15-01-2027. Bac bo neu co BAT KY dong `ffp=f` mang rown>0 (JA3 da
--- danh dau ma co nguoi that). Dat khi ffpwould=1 phu >=90% dong cua dan e69402
--- va ffpage cua dong dau tien <600s. Het han khong dat => go tinh toan, giu cot.
+-- HET HAN 15-01-2027, dem tu ban sua bang chung (01-01-2027). Bac bo neu co BAT
+-- KY dong `ffp=f` mang `reason=verified_human` hoac `ckn=true` (JA3 da danh dau
+-- ma co nguoi that), quet MOI log tu moc deploy chu khong phai mot mau tail.
+-- Dat khi ffpwould=1 phu >=90% dong navigation GET cua dan e69402 va ffpage
+-- dong dau tien <600s. Het han khong dat => go tinh toan, giu cot.
 
 local HOUR = 3600
 local DAY  = 86400
@@ -58,10 +74,11 @@ local function shm()
 end
 
 local function full_ja3(ctx)
-    if ctx.ja3_partial ~= false then return nil end
     local j = ctx.ja3
-    if type(j) ~= "string" or j == "" then return nil end
-    return j
+    if ctx.ja3_partial == false and type(j) == "string" and j ~= "" then return j end
+    j = ctx.ffp_ja3
+    if type(j) == "string" and j ~= "" then return j end
+    return nil
 end
 
 -- Dong nay co duoc tinh vao thong ke khong. Bot tu khai (good bot, S2.5) va
@@ -76,13 +93,27 @@ local function observable(ctx)
 end
 
 local function is_human(ctx)
-    return ctx.verified == true or (tonumber(ctx.session_richness_own) or 0) > 0
+    return ctx.verified == true or ctx.session_cookie_known == true
 end
 
-local function host_of(ctx)
-    local h = (ctx.req and ctx.req.host) or (ngx.var and ngx.var.host)
-    if type(h) ~= "string" or h == "" then return nil end
+local function vhost()
+    local h = ngx.var and ngx.var.server_name
+    if type(h) ~= "string" or h == "" or h == "_" then return nil end
     return h:lower()
+end
+
+-- ── access, lane verified: JA3 rieng cho module nay ──────────────────────
+-- Chi doc shm `antibot_tls` (ja3.run), khong cham Redis. Bang tam => khong
+-- ghi de bat ky truong ctx nao khac.
+function _M.capture(ctx)
+    if mode() == "off" or full_ja3(ctx) then return end
+    local ok, ja3 = pcall(require, "antibot.transport.tls.ja3")
+    if not ok then return end
+    local s = { ip = ctx.ip }
+    if not pcall(ja3.run, s) then return end
+    if s.ja3_partial == false and type(s.ja3) == "string" and s.ja3 ~= "" then
+        ctx.ffp_ja3 = s.ja3
+    end
 end
 
 -- ── access + log: doc trang thai tu shm (idempotent) ─────────────────────
@@ -111,7 +142,10 @@ function _M.decide(ctx, action)
     _M.lookup(ctx)
     if ctx.ffp_state ~= "f" then return false end
     if ctx.req_class ~= "navigation" and ctx.req_class ~= "unknown" then return false end
-    if ctx.session_richness_own ~= 0 or ctx.session_cookie_known == true then return false end
+    -- Chi GET: HEAD khong hien duoc trang PoW, POST mat body khi bi challenge.
+    if not ctx.req or ctx.req.method ~= "GET" then return false end
+    -- rown KHONG mien: cookie rac khong phai bang chung (xem dau file).
+    if ctx.session_cookie_known == true then return false end
     if ctx.verified or not observable(ctx) then return false end
     if action ~= "allow" and action ~= "monitor" then return false end
     ctx.ffp_would = true
@@ -121,17 +155,13 @@ end
 -- ── log phase: dien trang thai cho dong log + hen timer ghi Redis ─────────
 function _M._write(premature, a)
     if premature then return end
-    local _, err = pool.pipeline(function(red)
+    local r, err = pool.pipeline(function(red)
         if a.ja3 then
             local act = "ffp:act:" .. a.hour
-            local kip = "ffp:ip:" .. a.ja3 .. ":" .. a.hour
-            local kdm = "ffp:dom:" .. a.ja3 .. ":" .. a.hour
             red:zincrby(act, 1, a.ja3); red:expire(act, KTTL)
-            red:pfadd(kip, a.ip);       red:expire(kip, KTTL)
-            red:sadd(kdm, a.host);      red:expire(kdm, KTTL)
             if a.human then
-                local khh = "ffp:hh:" .. a.ja3 .. ":" .. a.hour
-                red:incr(khh); red:expire(khh, KTTL)
+                local khz = "ffp:hz:" .. a.hour
+                red:zincrby(khz, 1, a.ja3); red:expire(khz, KTTL)
             end
         end
         if a.human then
@@ -139,20 +169,32 @@ function _M._write(premature, a)
             red:incr(kdh); red:expire(kdh, 2 * DAY + 600)
         end
     end)
-    if err then ngx.log(ngx.WARN, "[ffp] write err: ", tostring(err)) end
+    if err or type(r) ~= "table" then
+        ngx.log(ngx.WARN, "[ffp] write err: ", tostring(err)); return
+    end
+    -- Khoa rieng theo JA3 chi cho JA3 da du tan suat de thanh ung vien.
+    if not a.ja3 or (tonumber(r[1]) or 0) < a.cmin then return end
+    local kip = "ffp:ip:" .. a.ja3 .. ":" .. a.hour
+    local kdm = "ffp:dom:" .. a.ja3 .. ":" .. a.hour
+    local _, err2 = pool.pipeline(function(red)
+        red:pfadd(kip, a.ip);  red:expire(kip, KTTL)
+        red:sadd(kdm, a.host); red:expire(kdm, KTTL)
+    end)
+    if err2 then ngx.log(ngx.WARN, "[ffp] write err2: ", tostring(err2)) end
 end
 
 function _M.observe(ctx)
     if mode() == "off" then return end
     _M.lookup(ctx)
     if not observable(ctx) then return end
-    local host = host_of(ctx)
+    local host = vhost()
     if not host then return end
     local j = full_ja3(ctx)
     local human = is_human(ctx)
     if not j and not human then return end
     local now = ngx.time()
     local a = { ja3 = j, ip = ctx.ip, host = host, human = human,
+                cmin = conf().candidate_min_hits or 20,
                 hour = math.floor(now / HOUR), day = math.floor(now / DAY) }
     local ok, err = ngx.timer.at(0, _M._write, a)
     if not ok then ngx.log(ngx.WARN, "[ffp] timer err: ", tostring(err)) end
@@ -198,9 +240,9 @@ function _M.analyze()
         for _, cd in ipairs(cands) do
             local j = cd.ja3
             red:pfcount("ffp:ip:" .. j .. ":" .. hr, "ffp:ip:" .. j .. ":" .. (hr - 1))
-            red:get("ffp:hh:" .. j .. ":" .. hr)
-            red:get("ffp:hh:" .. j .. ":" .. (hr - 1))
-            red:get("ffp:h:" .. j)
+            red:zscore("ffp:hz:" .. hr, j)
+            red:zscore("ffp:hz:" .. (hr - 1), j)
+            red:get("ffp:hv:" .. j)
             red:sunion("ffp:dom:" .. j .. ":" .. hr, "ffp:dom:" .. j .. ":" .. (hr - 1))
         end
     end)
@@ -226,8 +268,8 @@ function _M.analyze()
         -- cua gio truoc lan nua la co y: chi lam tang quyen phu quyet (an toan).
         for _, cd in ipairs(cands) do
             if cd.hnew > 0 then
-                red:incrby("ffp:h:" .. cd.ja3, cd.hnew)
-                red:expire("ffp:h:" .. cd.ja3, httl)
+                red:incrby("ffp:hv:" .. cd.ja3, cd.hnew)
+                red:expire("ffp:hv:" .. cd.ja3, httl)
             end
         end
         for _, d in ipairs(dom_list) do

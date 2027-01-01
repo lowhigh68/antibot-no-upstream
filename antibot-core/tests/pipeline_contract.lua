@@ -294,6 +294,7 @@ package.loaded["antibot.async.intel_reporter"] = {
 package.loaded["antibot.async.logger"] = { run = function() event("logger") end }
 package.loaded["antibot.detection.fleet_fingerprint"] = {
     observe = function() event("ffp.observe") end,
+    capture = function() event("ffp.capture") end,
     start_timer = function() end,
 }
 package.loaded["antibot.async.waf_logger"] = {
@@ -551,6 +552,8 @@ reset({ verified_cookie = true })
 root.run()
 eq(counts.admitted, 1, "verified fast-path nhan mot slot")
 eq(event_count("fleet.aggregate"), 1, "verified fast-path van nuoi fleet")
+eq(event_count("ffp.capture"), 1, "verified fast-path lay JA3 cho fleet_fingerprint")
+eq(event_count("transport"), 0, "verified fast-path khong chay transport")
 eq(event_count("classifier.full"), 0, "verified fast-path khong tra full classifier")
 eq(event_count("access"), 0, "verified fast-path khong lap access lookup")
 eq(event_count("detection"), 0, "verified fast-path khong chay detection")

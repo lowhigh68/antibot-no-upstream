@@ -338,6 +338,10 @@ function _M.run()
     -- 15 dòng. `f9124a3` đã quên đúng chuyện đó với `waf_arg`.
     local verified = check_verified_cookie(ctx)
     if verified and not waf_signal(ctx) then
+        -- Lane nay bo qua transport => khong co ctx.ja3. fleet_fingerprint can
+        -- JA3 cua nguoi that da giai PoW lam bang chung phu quyet; ghi vao
+        -- ctx.ffp_ja3 rieng, khong dung toi ctx.ja3 (admit_dynamic doc no).
+        fleet_fingerprint.capture(ctx)
         -- Cookie verified khong xoa an actor. Lane nay thoat truoc whitelist
         -- nen phai tra an o day; moi lane con lai tra sau whitelist (duoi).
         local _, actor_exit = actor_ban_check.run(ctx)
