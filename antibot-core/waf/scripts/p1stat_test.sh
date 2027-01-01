@@ -5,7 +5,33 @@ set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 P1STAT="$HERE/p1stat.sh"
-T=$(mktemp -d /tmp/p1stat-test.XXXXXX)
+# THU MUC TAM PHAI CHAY DUOC SCRIPT. Bo nay dung `cat`/`find`/`awk` GIA trong
+# `$T/bin`. Tren may that `/tmp` mount `noexec` thi bash bo qua ban gia (khong
+# thuc thi duoc) va chay ban that trong /usr/bin => rc=0, 6 ca LOI chi tren
+# server (do 01-01-2027 tren cloud168-114; tai hien trong WSL bang
+# `unshare -rm` + tmpfs noexec). Cung ham voi fleet_health_collect_test.sh.
+mktemp_exec() {
+    local prefix="$1" d root probe
+    for root in "${TMPDIR:-}" "$HOME/.cache" "$HOME" /var/tmp /tmp; do
+        [ -n "$root" ] || continue
+        [ -d "$root" ] && [ -w "$root" ] || continue
+        d=$(mktemp -d "$root/$prefix.XXXXXX" 2>/dev/null) || continue
+        probe="$d/.probe.sh"
+        printf '#!/bin/sh\nexit 7\n' > "$probe" 2>/dev/null || { rm -rf "$d"; continue; }
+        chmod +x "$probe" 2>/dev/null || { rm -rf "$d"; continue; }
+        "$probe" >/dev/null 2>&1
+        if [ "$?" -eq 7 ]; then
+            rm -f "$probe"
+            printf '%s' "$d"
+            return 0
+        fi
+        rm -rf "$d"
+    done
+    echo "khong tim duoc thu muc tam CHAY DUOC script (da thu TMPDIR, \$HOME/.cache, \$HOME, /var/tmp, /tmp)." >&2
+    echo "Dat TMPDIR tro toi mot thu muc khong co noexec roi chay lai." >&2
+    return 1
+}
+T=$(mktemp_exec p1stat-test) || exit 2
 
 # Trap phai GIU LAI ma thoat. Voi `trap 'rm -rf "$T"' EXIT` thi `rm` chay SAU
 # lenh cuoi va ma thoat cua no (thanh cong) de len ma thoat that cua suite —
