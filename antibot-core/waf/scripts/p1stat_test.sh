@@ -116,6 +116,123 @@ run_stat "$V"
 assert_has "cong chi ro cot thieu" "CONG KIEM SAI" "$V/out"
 assert_has "cong phien ban co cblasth" "cblasth" "$V/out"
 
+# A truncated gzip can emit valid rows before reporting failure. Never report
+# those rows as a complete measurement, even if a later file reads cleanly.
+Z="$T/broken-gzip"
+make_tree "$Z"
+row $((D + 10)) set 8 1 - | gzip -c > "$Z/log/antibot.log.1.gz"
+truncate -s -8 "$Z/log/antibot.log.1.gz"
+row $((D + 20)) confirm 7 2 'closed>open' > "$Z/log/antibot.log"
+run_stat "$Z"
+[ "$RC" -eq 2 ] && pass "gzip hong tra rc=2" || fail "gzip hong can rc=2, nhan rc=$RC"
+if grep -q '=== 1\.\|>> OK:' "$Z/out"; then
+    fail "khong duoc in thong ke thanh cong tu gzip hong"
+else pass "gzip hong khong xuat bao cao mot phan"; fi
+
+# No raw-log spool is necessary: reporting must work when mktemp is unavailable.
+mkdir -p "$T/bin"
+cat > "$T/bin/mktemp" <<'EOF'
+#!/bin/bash
+echo 'fixture: temporary storage unavailable' >&2
+exit 1
+EOF
+chmod +x "$T/bin/mktemp"
+PATH="$T/bin:$PATH" run_stat "$G"
+[ "$RC" -eq 0 ] && pass "khong can file tam de luu log" || fail "van phu thuoc file tam, rc=$RC"
+assert_has "van dem du log khi khong tao duoc tep tam" "rows=3 schema=3 missing=0" "$G/out"
+
+# Match the production schema (domain=, not host=); avoid claiming FP/security
+# breaches merely because cookie evidence was rejected or a crawler held PoW.
+E="$T/evidence with spaces"
+make_tree "$E"
+printf '[antibot] ts=%s domain=cookie.test ip=192.0.2.10 iptev=rejected ipsv=false iptwarm=false gbv=good_bot_claimed gbhuman=held_cookie action=monitor reason=score=55.0\n' \
+    $((D + 30)) > "$E/log/antibot.log"
+run_stat "$E"
+[ "$RC" -eq 0 ] && pass "duong dan co khoang trang" || fail "duong dan co khoang trang rc=$RC"
+assert_has "nhom cookie rejected theo domain" "cookie.test" "$E/out"
+assert_has "van dem crawler giu cookie" "gbhuman=held_cookie : 1" "$E/out"
+if grep -q 'rollback 63e52d2\|SU KIEN AN NINH\|KHONG FP' "$E/out"; then
+    fail "khong suy dien FP/lo hong hay rollback tu so dem"
+else pass "canh bao cookie khong ket luan qua bang chung"; fi
+
+# The zero-event case must not masquerade as an exercised circuit test.
+Q="$T/no-trips"
+make_tree "$Q"
+row $((D + 20)) - 9 0 - > "$Q/log/antibot.log"
+run_stat "$Q"
+assert_has "khong co su kien thi noi ro chua kiem chung mo ngat" "CHUA KIEM CHUNG" "$Q/out"
+
+# A reader can emit a row then fail. Its failure must survive a successful
+# downstream awk END and a later readable input file.
+cat > "$T/bin/cat" <<'EOF'
+#!/bin/bash
+printf '[antibot] ts=%s domain=partial.test action=allow\n' "$P1_TEST_TS"
+exit 1
+EOF
+chmod +x "$T/bin/cat"
+PATH="$T/bin:$PATH" P1_TEST_TS="$((D + 20))" run_stat "$Q"
+[ "$RC" -eq 2 ] && pass "doc log loi tra rc=2" || fail "doc log loi can rc=2, nhan rc=$RC"
+if grep -q '=== 1\.\|>> OK:' "$Q/out"; then
+    fail "reader loi khong duoc xuat bao cao mot phan"
+else pass "reader loi khong xuat bao cao mot phan"; fi
+rm "$T/bin/cat"
+
+# Exercise every summary population, exact ts token, time bounds and cap
+# violations. Cookie evidence is not an action; both must retain their counts.
+A="$T/aggregates"
+make_tree "$A"
+{
+    printf '[antibot] other_ts=1 ts=%s domain=cookie.test host=wrong.test ip=192.0.2.10 iptev=rejected ipsv=false iptwarm=true ideg=redis gbv=good_bot_claimed gbhuman=held_cookie action=monitor reason=score=55.0\n' "$((D + 40))"
+    printf '[antibot] ts=%s domain=cookie.test ip=192.0.2.11 iptev=known ipsv=true gbv=good_bot_claimed gbhuman=reject action=monitor reason=good_bot_dns_degraded_cap\n' "$((D + 30))"
+    printf '[antibot] ts=%s domain=second.test ip=192.0.2.10 iptev=legacy ipsv=false action=challenge reason=good_bot_dns_degraded_cap\n' "$((D + 20))"
+    row "$((D - 1))" set 9 0 -
+    row "$((D + 86400))" set 9 0 -
+} > "$A/log/antibot.log"
+run_stat "$A"
+[ "$RC" -eq 1 ] && pass "cap bi vi pham tra rc=1" || fail "cap bi vi pham rc=$RC"
+assert_has "chi lay dung cua so ts" "dong sau moc: 3" "$A/out"
+assert_has "cookie evidence dem dung" "known=1 legacy=1 rejected=1 none=0" "$A/out"
+assert_has "mien tru dem dung" "ipsv=true=1  ipsv=false=2" "$A/out"
+assert_has "intelligence degradation dem dung" "dong co ideg= : 1 / 3" "$A/out"
+assert_has "goodbot verify dem dung" "dong vao lane verify: 2" "$A/out"
+assert_has "cap dem dung" "capped=2  violated=1" "$A/out"
+assert_has "first timestamp khong phu thuoc thu tu file" "first_ts=$((D + 20)) last_ts=$((D + 40))" "$A/out"
+if grep -q 'wrong.test' "$A/out"; then fail "khong duoc nhom theo host cu"; else pass "domain uu tien schema that"; fi
+
+# File-discovery errors cannot become a successful current-log-only report.
+cat > "$T/bin/find" <<'EOF'
+#!/bin/bash
+echo 'fixture: file discovery failed' >&2
+exit 1
+EOF
+chmod +x "$T/bin/find"
+PATH="$T/bin:$PATH" run_stat "$Q"
+[ "$RC" -eq 2 ] && pass "liet ke file loi tra rc=2" || fail "liet ke file loi rc=$RC"
+if grep -q '=== 1\.\|P1STAT_OK' "$Q/out"; then fail "discovery loi khong duoc thong ke"; else pass "discovery loi dung truoc bao cao"; fi
+rm "$T/bin/find"
+
+# A failed consumer may also emit a plausible summary. Discard it, regardless
+# of producer success. Bash syntax validation is exercised by every run above.
+cat > "$T/bin/awk" <<'EOF'
+#!/bin/bash
+cat >/dev/null
+printf '=== 1. fake summary\nP1STAT_OK\n'
+exit 2
+EOF
+chmod +x "$T/bin/awk"
+PATH="$T/bin:$PATH" run_stat "$Q"
+[ "$RC" -eq 2 ] && pass "parser loi tra rc=2" || fail "parser loi rc=$RC"
+if grep -q '=== 1\.\|P1STAT_OK' "$Q/out"; then fail "parser loi khong duoc lo thong ke"; else pass "parser loi huy bao cao"; fi
+rm "$T/bin/awk"
+
+# Empty valid input is not an I/O failure and must never assert absence of FP.
+O="$T/empty"
+make_tree "$O"
+touch "$O/log/antibot.log"
+run_stat "$O"
+[ "$RC" -eq 0 ] && pass "log rong hop le rc=0" || fail "log rong rc=$RC"
+assert_has "log rong noi ro khong ket luan" "KHONG co dong nao trong cua so; khong ket luan" "$O/out"
+
 echo
 echo "p1stat_test: $ok OK, $bad LOI"
 [ "$bad" -eq 0 ]
