@@ -33,11 +33,12 @@ local pool = require "antibot.core.redis_pool"
 --
 -- GHI (log phase -> timer, cosocket bi CAM o log phase):
 --   ffp:act:<gio>          ZINCRBY 1 <ja3>   tap quet cho analyzer (MOT khoa/gio)
---   ffp:hz:<gio>           ZINCRBY 1 <ja3>   dong nguoi that theo JA3 (MOT khoa/gio)
+--   ffp:hb:<6h-bucket>     BITMAP fixed-size Bloom, membership veto <=7d6h
+--   ffp:hz:<gio>           ZINCRBY human rows, max 5000 JA3/gio, TTL KTTL
 --   ffp:ip:<ja3>:<gio>     PFADD <ip>        CHI khi diem act >= candidate_min_hits
 --   ffp:dom:<ja3>:<gio>    SADD <vhost>      CHI khi diem act >= candidate_min_hits
 --   ffp:dh:<vhost>:<ngay>  INCR              nguoi that tren vhost (moi JA3)
---   ffp:hv:<ja3>           INCRBY (7 ngay)   analyzer don tu ffp:hz cho ung vien
+--   ffp:hv:<ja3>           GET legacy veto, chi doc den khi khoa cu het han
 -- SO KHOA tang theo so UNG VIEN, khong theo so ket noi: Chrome xao extension
 -- => JA3 gan nhu moi ket noi mot, nen khoa rieng cho moi JA3 la khong bi chan.
 -- Vhost = `ngx.var.server_name` (bi chan boi cau hinh), KHONG phai header Host
@@ -63,6 +64,48 @@ local HOUR = 3600
 local DAY  = 86400
 local KTTL = 7200 + 600
 local SHM_PREFIX = "ffp:s:"
+local SHM_DOMAIN_PREFIX = "ffp:d:"
+
+-- Bloom: 1 MiB per 6-hour bucket, 29 buckets cover 7d plus <6h boundary grace.
+-- False positives only suppress a challenge; no false negatives from capacity growth.
+local BLOOM_BITS = 8388608
+local BLOOM_HASHES = 7
+local BLOOM_SHARD_SECONDS = 6 * HOUR
+local BLOOM_SHARDS = 29
+local BLOOM_TTL = (BLOOM_SHARDS - 1) * BLOOM_SHARD_SECONDS
+local BLOOM_ADD_SCRIPT = [[
+local n = tonumber(ARGV[1])
+for i = 1, n do redis.call("SETBIT", KEYS[1], ARGV[i + 1], 1) end
+redis.call("EXPIRE", KEYS[1], tonumber(ARGV[n + 2]))
+return 1
+]]
+local BLOOM_CHECK_SCRIPT = [[
+local n = tonumber(ARGV[1])
+for k = 1, #KEYS do
+    local maybe = true
+    for i = 1, n do
+        if redis.call("GETBIT", KEYS[k], ARGV[i + 1]) == 0 then maybe = false; break end
+    end
+    if maybe then return 1 end
+end
+return 0
+]]
+
+local function bloom_offsets(ja3)
+    local digest = ngx.md5(ja3)
+    local h1 = tonumber(digest:sub(1, 8), 16) or 0
+    local h2 = tonumber(digest:sub(9, 16), 16) or 1
+    if h2 % 2 == 0 then h2 = h2 + 1 end
+    local offsets = {}
+    for i = 0, BLOOM_HASHES - 1 do
+        offsets[#offsets + 1] = (h1 + i * h2) % BLOOM_BITS
+    end
+    return offsets
+end
+
+local function bloom_bucket(now)
+    return math.floor(now / BLOOM_SHARD_SECONDS)
+end
 
 local function conf()
     return cfg.fleet_fingerprint or {}
@@ -135,7 +178,19 @@ function _M.lookup(ctx)
     ctx.ffp_state = st
     ctx.ffp_ips   = tonumber(ips)
     ctx.ffp_h     = tonumber(h)
-    if st == "f" then ctx.ffp_age = math.max(0, ngx.time() - tonumber(since)) end
+    if st == "f" then
+        local host = vhost()
+        local checked = d:get(SHM_DOMAIN_PREFIX .. j)
+        local member = host and type(checked) == "string"
+            and ("," .. checked .. ","):find("," .. host .. ",", 1, true)
+        if not member then
+            ctx.ffp_state = "c"
+            ctx.ffp_domain_checked = false
+            return
+        end
+        ctx.ffp_domain_checked = true
+        ctx.ffp_age = math.max(0, ngx.time() - tonumber(since))
+    end
 end
 
 -- ── engine: co NANG action len challenge khong (chi nang, khong ha) ───────
@@ -166,7 +221,17 @@ function _M._write(premature, a)
             red:zincrby(act, 1, a.ja3); red:expire(act, KTTL)
             if a.human then
                 local khz = "ffp:hz:" .. a.hour
-                red:zincrby(khz, 1, a.ja3); red:expire(khz, KTTL)
+                red:zincrby(khz, 1, a.ja3)
+                red:zremrangebyrank(khz, 0, -5001)
+                red:expire(khz, KTTL)
+
+                local args = {BLOOM_ADD_SCRIPT, 1,
+                    "ffp:hb:" .. bloom_bucket(a.now), BLOOM_HASHES}
+                for _, offset in ipairs(bloom_offsets(a.ja3)) do
+                    args[#args + 1] = offset
+                end
+                args[#args + 1] = BLOOM_TTL
+                red:eval(unpack(args))
             end
         end
         if a.human then
@@ -177,15 +242,18 @@ function _M._write(premature, a)
     if err or type(r) ~= "table" then
         ngx.log(ngx.WARN, "[ffp] write err: ", tostring(err)); return
     end
-    -- Khoa rieng theo JA3 chi cho JA3 da du tan suat de thanh ung vien.
-    if not a.ja3 or (tonumber(r[1]) or 0) < a.cmin then return end
-    local kip = "ffp:ip:" .. a.ja3 .. ":" .. a.hour
-    local kdm = "ffp:dom:" .. a.ja3 .. ":" .. a.hour
-    local _, err2 = pool.pipeline(function(red)
-        red:pfadd(kip, a.ip);  red:expire(kip, KTTL)
-        red:sadd(kdm, a.host); red:expire(kdm, KTTL)
-    end)
-    if err2 then ngx.log(ngx.WARN, "[ffp] write err2: ", tostring(err2)) end
+    -- IP va domain chi dem sau nguong ung vien, tranh tao khoa domain cho
+    -- moi JA3 moi; domain chua duoc analyzer kiem se khong duoc enforce.
+    if not a.ja3 then return end
+    if (tonumber(r[1]) or 0) >= a.cmin then
+        local kip = "ffp:ip:" .. a.ja3 .. ":" .. a.hour
+        local kdm = "ffp:dom:" .. a.ja3 .. ":" .. a.hour
+        local _, err2 = pool.pipeline(function(red)
+            red:pfadd(kip, a.ip); red:expire(kip, KTTL)
+            red:sadd(kdm, a.host); red:expire(kdm, KTTL)
+        end)
+        if err2 then ngx.log(ngx.WARN, "[ffp] candidate evidence write err: ", tostring(err2)) end
+    end
 end
 
 function _M.observe(ctx)
@@ -200,7 +268,8 @@ function _M.observe(ctx)
     local now = ngx.time()
     local a = { ja3 = j, ip = ctx.ip, host = host, human = human,
                 cmin = conf().candidate_min_hits or 20,
-                hour = math.floor(now / HOUR), day = math.floor(now / DAY) }
+                hour = math.floor(now / HOUR), day = math.floor(now / DAY),
+                now = now }
     local ok, err = ngx.timer.at(0, _M._write, a)
     if not ok then ngx.log(ngx.WARN, "[ffp] timer err: ", tostring(err)) end
 end
@@ -215,15 +284,14 @@ function _M.analyze()
     local cmin     = c.candidate_min_hits or 20
     local min_ips  = c.min_ips or 100
     local dmin     = c.min_domain_humans or 20
-    local httl     = c.human_ttl or 7 * DAY
     local period   = c.period or 60
     local now  = ngx.time()
     local hr   = math.floor(now / HOUR)
     local day  = math.floor(now / DAY)
 
     local r, err = pool.pipeline(function(red)
-        red:zrevrange("ffp:act:" .. hr, 0, K - 1, "WITHSCORES")
-        red:zrevrange("ffp:act:" .. (hr - 1), 0, K - 1, "WITHSCORES")
+        red:zrevrange("ffp:act:" .. hr, 0, -1, "WITHSCORES")
+        red:zrevrange("ffp:act:" .. (hr - 1), 0, -1, "WITHSCORES")
         red:zremrangebyrank("ffp:act:" .. hr, 0, -5001)
     end)
     if not r then ngx.log(ngx.WARN, "[ffp] analyze err: ", tostring(err)); return end
@@ -241,10 +309,22 @@ function _M.analyze()
     for i = #cands, K + 1, -1 do cands[i] = nil end
     if #cands == 0 then return end
 
+    local bloom_keys = {}
+    local bcur = bloom_bucket(now)
+    for age = 0, BLOOM_SHARDS - 1 do
+        bloom_keys[#bloom_keys + 1] = "ffp:hb:" .. (bcur - age)
+    end
     local r2, err2 = pool.pipeline(function(red)
         for _, cd in ipairs(cands) do
             local j = cd.ja3
             red:pfcount("ffp:ip:" .. j .. ":" .. hr, "ffp:ip:" .. j .. ":" .. (hr - 1))
+            local args = {BLOOM_CHECK_SCRIPT, #bloom_keys}
+            for _, key in ipairs(bloom_keys) do args[#args + 1] = key end
+            args[#args + 1] = BLOOM_HASHES
+            for _, offset in ipairs(bloom_offsets(j)) do args[#args + 1] = offset end
+            red:eval(unpack(args))
+            -- Migration reads: the previous seven-day ZSET and old hourly/count keys.
+            red:zscore("ffp:human7d", j)
             red:zscore("ffp:hz:" .. hr, j)
             red:zscore("ffp:hz:" .. (hr - 1), j)
             red:get("ffp:hv:" .. j)
@@ -255,12 +335,13 @@ function _M.analyze()
 
     local need_dom, dom_list = {}, {}
     for i, cd in ipairs(cands) do
-        local b = (i - 1) * 5
+        local b = (i - 1) * 7
         cd.ips  = num(r2[b + 1])
-        cd.hnew = num(r2[b + 2]) + num(r2[b + 3])
-        cd.h    = num(r2[b + 4]) + cd.hnew
-        cd.doms = type(r2[b + 5]) == "table" and r2[b + 5] or {}
-        if cd.h == 0 and cd.ips >= min_ips then
+        cd.human_seen = num(r2[b + 2]) > 0 or num(r2[b + 3]) > 0
+            or num(r2[b + 4]) > 0 or num(r2[b + 5]) > 0 or num(r2[b + 6]) > 0
+        cd.h    = num(r2[b + 4]) + num(r2[b + 5]) + num(r2[b + 6])
+        cd.doms = type(r2[b + 7]) == "table" and r2[b + 7] or {}
+        if not cd.human_seen and cd.ips >= min_ips then
             for _, d in ipairs(cd.doms) do
                 if not need_dom[d] then need_dom[d] = true; dom_list[#dom_list + 1] = d end
             end
@@ -269,24 +350,14 @@ function _M.analyze()
 
     local dh = {}
     local r3 = pool.pipeline(function(red)
-        -- Don bang chung nguoi that cua ung vien vao khoa 7 ngay. Don ca phan
-        -- cua gio truoc lan nua la co y: chi lam tang quyen phu quyet (an toan).
-        for _, cd in ipairs(cands) do
-            if cd.hnew > 0 then
-                red:incrby("ffp:hv:" .. cd.ja3, cd.hnew)
-                red:expire("ffp:hv:" .. cd.ja3, httl)
-            end
-        end
         for _, d in ipairs(dom_list) do
             red:get("ffp:dh:" .. d .. ":" .. day)
             red:get("ffp:dh:" .. d .. ":" .. (day - 1))
         end
     end)
     if type(r3) == "table" then
-        local off = 0
-        for _, cd in ipairs(cands) do if cd.hnew > 0 then off = off + 2 end end
         for i, d in ipairs(dom_list) do
-            dh[d] = num(r3[off + 2 * i - 1]) + num(r3[off + 2 * i])
+            dh[d] = num(r3[2 * i - 1]) + num(r3[2 * i])
         end
     end
 
@@ -295,18 +366,23 @@ function _M.analyze()
     local ttl = 3 * period
     for _, cd in ipairs(cands) do
         if cd.hits >= cmin then
-            local flag = cd.h == 0 and cd.ips >= min_ips and #cd.doms > 0
+            local flag = not cd.human_seen and cd.ips >= min_ips and #cd.doms > 0
             if flag then
                 for _, dm in ipairs(cd.doms) do
                     if (dh[dm] or 0) < dmin then flag = false; break end
                 end
             end
             local key = SHM_PREFIX .. cd.ja3
+            local domain_key = SHM_DOMAIN_PREFIX .. cd.ja3
             local since = now
             if flag then
                 local old = d:get(key)
                 local os_ = old and old:match("^f|%d+|%d+|(%d+)$")
                 if os_ then since = tonumber(os_) end
+                local domains_ok = d:set(domain_key, table.concat(cd.doms, ","), ttl)
+                if not domains_ok then flag = false end
+            else
+                d:delete(domain_key)
             end
             d:set(key, string.format("%s|%d|%d|%d", flag and "f" or "c",
                 cd.ips, cd.h, since), ttl)

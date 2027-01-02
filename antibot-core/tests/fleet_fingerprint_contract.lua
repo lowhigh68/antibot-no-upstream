@@ -48,10 +48,43 @@ function R:zrevrange(k, a, b)
     for m, s in pairs(z) do arr[#arr + 1] = {m, s} end
     table.sort(arr, function(x, y) return x[2] > y[2] end)
     local out = {}
+    if b < 0 then b = #arr + b end  -- nhu Redis: chi so am tinh tu cuoi
     for i = a + 1, math.min(b + 1, #arr) do out[#out + 1] = arr[i][1]; out[#out + 1] = tostring(arr[i][2]) end
     return out
 end
-function R:zremrangebyrank() return 0 end
+function R:zremrangebyrank(k, start_rank, end_rank)
+    local z = DB[k] and DB[k].z or {}
+    local arr = {}
+    for member, score in pairs(z) do arr[#arr + 1] = {member, score} end
+    table.sort(arr, function(a, b) return a[2] < b[2] end)
+    local last = end_rank < 0 and (#arr + end_rank) or end_rank
+    local removed = 0
+    for i = start_rank + 1, math.min(last + 1, #arr) do
+        if arr[i] and z[arr[i][1]] ~= nil then z[arr[i][1]] = nil; removed = removed + 1 end
+    end
+    return removed
+end
+function R:eval(script, nkeys, ...)
+    local args = {...}
+    local keys = {}
+    for i = 1, nkeys do keys[i] = args[i] end
+    local n = tonumber(args[nkeys + 1]) or 0
+    if script:find("SETBIT", 1, true) then
+        local key = keys[1]
+        DB[key] = DB[key] or {bits = {}}
+        for i = 1, n do DB[key].bits[tonumber(args[nkeys + 1 + i])] = true end
+        return 1
+    end
+    for _, key in ipairs(keys) do
+        local bits = DB[key] and DB[key].bits or {}
+        local maybe = true
+        for i = 1, n do
+            if not bits[tonumber(args[nkeys + 1 + i])] then maybe = false; break end
+        end
+        if maybe then return 1 end
+    end
+    return 0
+end
 
 local pool = {}
 function pool.pipeline(fn)
@@ -70,6 +103,7 @@ local SHM = {}
 local shm = {
     get = function(_, k) return SHM[k] end,
     set = function(_, k, v) SHM[k] = v; return true end,
+    delete = function(_, k) SHM[k] = nil; return true end,
 }
 ngx.shared = {antibot_cache = shm}
 local NOW = 1800000000
@@ -130,8 +164,14 @@ humans("thb.vn", 30)
 feed("BOT", 150, "thb.vn", "45.")
 ffp.analyze()
 check("fleet flagged", state("BOT"), "f")
+check("flag stores checked domain", SHM["ffp:d:BOT"], "thb.vn")
 local c = req({ja3 = "BOT", ip = "45.9.9.9"})
 check("decide would", ffp.decide(c, "allow"), true)
+VAR.server_name = "unchecked.vn"
+local unchecked = req({ja3 = "BOT", ip = "45.9.9.10"})
+check("unchecked domain does not decide", ffp.decide(unchecked, "allow"), false)
+check("unchecked domain logs c", unchecked.ffp_state, "c")
+VAR.server_name = "thb.vn"
 -- 19 dong dau (truoc nguong ung vien) khong ghi IP: 150 - 19.
 check("lookup ips counts only after candidate threshold", c.ffp_ips, 131)
 check("lookup h", c.ffp_h, 0)
@@ -170,7 +210,15 @@ feed("FF", 150, "thb.vn", "46.")
 obs(req({ja3 = "FF", ip = "46.200.0.1", session_cookie_known = true}))
 ffp.analyze()
 check("shared ja3 with human", state("FF"), "c")
-check("human promoted 7d", tonumber(DB["ffp:hv:FF"]) ~= nil and tonumber(DB["ffp:hv:FF"]) >= 1, true)
+local ff_bucket = math.floor(NOW / (6 * 3600))
+check("human Bloom bucket written", DB["ffp:hb:" .. ff_bucket] and next(DB["ffp:hb:" .. ff_bucket].bits) ~= nil, true)
+local ff_count = req({ja3 = "FF", ip = "46.200.0.2"}); ffp.lookup(ff_count)
+check("ffph is row count, not timestamp", ff_count.ffp_h, 1)
+-- Old hourly evidence remains a veto during the short migration TTL.
+DB["ffp:hz:" .. math.floor(NOW / 3600)] = {z = {LEGACY = NOW}}
+feed("LEGACY", 150, "thb.vn", "46.5.")
+ffp.analyze()
+check("legacy hourly human veto", state("LEGACY"), "c")
 
 -- 4b. Cookie rac tren MOI dong cua dan KHONG phu quyet ca JA3.
 feed("JUNK", 150, "thb.vn", "53.", {session_richness_own = 0.5})
@@ -189,7 +237,7 @@ ffp.analyze()
 check("domain without humans", state("BOT2"), "c")
 
 -- 7. Phu quyet 7 ngay: sang gio moi (khoa theo gio cu khong con duoc doc),
---    FF khong co nguoi that trong 2h gan nhat nhung ffp:hv:FF van con -> khong danh dau.
+--    FF khong co nguoi that trong 2h gan nhat nhung Bloom membership van con -> khong danh dau.
 NOW = NOW + 3 * 3600
 feed("FF", 150, "thb.vn", "49.")
 ffp.analyze()
@@ -245,19 +293,38 @@ reset()
 obs(req({ja3 = "Q", ip = "52.0.0.3", verified = true}), "_")
 check("catch-all writes nothing", next(DB), nil)
 
--- 10c. So khoa tang theo ung vien, khong theo ket noi: 500 JA3 Chrome (moi
---      cai 1 dong, nua co nguoi that) -> khong khoa rieng nao theo JA3.
+-- 10c. Hourly counts are hard-capped; seven-day membership stays in fixed-size Bloom.
 reset()
-for i = 1, 500 do
+for i = 1, 5001 do
     obs(req({ja3 = "CH" .. i, ip = "55.0." .. math.floor(i / 250) .. "." .. (i % 250),
-        session_cookie_known = (i % 2 == 0)}))
+        session_cookie_known = true}))
 end
 check("no per-ja3 ip keys below threshold", count_keys("ffp:ip:"), 0)
 check("no per-ja3 dom keys below threshold", count_keys("ffp:dom:"), 0)
-check("no per-ja3 human keys", count_keys("ffp:hh:"), 0)
-check("one hourly human key", count_keys("ffp:hz:"), 1)
+check("no legacy per-ja3 human keys", count_keys("ffp:hv:"), 0)
+check("one fixed Bloom bucket", count_keys("ffp:hb:"), 1)
+check("hourly human zset has hard cap", (function() local n = 0; for _ in pairs(DB["ffp:hz:" .. math.floor(NOW / 3600)].z) do n = n + 1 end; return n end)(), 5000)
+check("one bounded hourly human key", count_keys("ffp:hz:"), 1)
+check("no growing seven-day ZSET", count_keys("ffp:human7d"), 0)
 check("one hourly activity key", count_keys("ffp:act:"), 1)
 
+-- JA3 outside the analyzer top-300 still lands in Bloom; when it later becomes
+-- a candidate, its human evidence vetoes enforcement without a per-JA3 Redis key.
+reset(); SHM = {}
+humans("thb.vn", 30)
+for i = 1, 300 do feed("HOT" .. i, 30, "thb.vn", "56." .. i .. ".") end
+obs(req({ja3 = "LOW", ip = "57.1.1.1", session_cookie_known = true}))
+feed("LOW", 19, "thb.vn", "57.2.")
+ffp.analyze()
+check("human JA3 outside top-300 not analyzed yet", state("LOW"), "-")
+feed("LOW", 150, "thb.vn", "57.3.")
+ffp.analyze()
+check("outside-top-300 human evidence vetoes later", state("LOW"), "c")
+NOW = NOW + 8 * 86400
+humans("thb.vn", 30)
+feed("LOW", 150, "thb.vn", "57.4.")
+ffp.analyze()
+check("expired Bloom shard no longer vetoes", state("LOW"), "f")
 -- 11. capture(): JA3 cho lane verified vao ctx.ffp_ja3, KHONG dung ctx.ja3.
 JA3RUN.n = 0; JA3RUN.out = {ja3 = "VJ", ja3_partial = false, ja3_raw = "raw", tls13_offered = true}
 local cv = {ip = "60.0.0.1", verified = true}

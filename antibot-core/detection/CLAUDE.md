@@ -82,6 +82,11 @@ quarantine no longer produces that flag or consumes those verdicts.
 - Beacon injection NEVER short-circuits — CSS/JS/image responses must NEVER have Content-Length cleared (header_filter checks Content-Type)
 
 ## Update log
+- 2027-01-02 — **Fleet fingerprint: domain-scoped enforcement and bounded human veto.**
+  - `ffp:dom` is populated only after candidate activity reaches threshold. Analyzer publishes the checked domain list in shared memory; lookup downgrades `f` to `c` when the request domain is not in that list.
+  - Replaced the growing seven-day JA3 ZSET with a true Bloom filter: 1 MiB bitmap per six-hour shard, 29 shards, fixed maximum about 29 MiB. Positive membership only vetoes FFP enforcement; false positives therefore reduce detection, not block/challenge humans. The hourly `ffp:hz` row-count ZSET is capped at 5,000 members, and `ffph` remains a numeric recent-row count (it can be undercounted when the hourly member cap evicts a JA3).
+  - Full `ffp:act` reads remain. Legacy `ffp:human7d`, hourly `ffp:hz`, and `ffp:hv:<ja3>` are read only during their existing TTL windows. The UTF-8 BOM was removed from `fleet_fingerprint.lua`.
+  - Verification after the final code edit: `fleet_fingerprint_contract.lua` 68 pass, 0 fail; `trust_contract.lua` 111 qua, 0 hong. Bloom add/check EVAL was also exercised against a temporary local Redis instance (positive and negative membership). Full `waf/scripts/run.sh` in WSL: rc=0.
 - 2027-01-01 (bản sửa) — **`fleet_fingerprint`: sửa 4 lỗi của bản 21e5e29, đồng hồ shadow đặt lại từ hôm nay.**
   - **Bằng chứng người thật = `verified` hoặc `ckn=true`**, không còn `rown>0`. Lý do: `rown` chỉ đếm byte cookie, `Cookie: a=1` là đủ, mà một dòng người thật phủ quyết **cả JA3 trong 7 ngày**. Miễn từng request trong `decide` cũng bỏ `rown`; người thật có cookie mà `ckn` không phải `true` sẽ giải PoW một lần khi enforce. Khoá 7 ngày đổi tên `ffp:h:` → `ffp:hv:` để không thừa hưởng bằng chứng yếu cũ.
   - **Lane verified giờ có JA3:** lane này thoát trước transport nên `ctx.ja3 = nil`, tức người thật mạnh nhất không bao giờ phủ quyết được, và dòng của họ luôn `ffp=-` nên phép bác bỏ không thấy họ. `capture()` gọi `ja3.run` trên bảng tạm (chỉ đọc shm) và ghi `ctx.ffp_ja3` — **không** gán `ctx.ja3`, vì `principal_churn`/`dynamic_guard` trong `admit_dynamic` đọc trường đó.
